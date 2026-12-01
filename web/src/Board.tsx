@@ -58,6 +58,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const deleteButtonRef = useRef<HTMLButtonElement>(null)
   const [deletingAccount, setDeletingAccount] = useState(false)
+  const [deletionError, setDeletionError] = useState('')
   const [deletedAccount, setDeletedAccount] = useState<DeletedAccount | null>(null)
   const [signOutFailed, setSignOutFailed] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -97,7 +98,10 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   useEffect(() => {
     if (!confirmDelete) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !deletingAccount) setConfirmDelete(null)
+      if (event.key === 'Escape' && !deletingAccount) {
+        setConfirmDelete(null)
+        setDeletionError('')
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -512,11 +516,18 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     }
   }
 
+  function dismissDeleteConfirmation() {
+    if (deletingAccount) return
+    setConfirmDelete(null)
+    setDeletionError('')
+  }
+
   async function deleteAccount() {
     if (!confirmDelete || deletedAccount || deletingAccount) return
     const expectedUserId = confirmDelete
     setDeletingAccount(true)
     setError('')
+    setDeletionError('')
     let manualAppleRevocation: boolean
     try {
       const { data: current, error: sessionError } = await supabase.auth.getSession()
@@ -539,7 +550,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
           setDeletingAccount(false)
           return
         }
-        setError(
+        setDeletionError(
           invokeError?.message
             ?? 'Could not delete your account. Stay signed in and try again, or email support from the Support page.',
         )
@@ -548,7 +559,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       }
       manualAppleRevocation = data.appleRevocation === 'manual_required'
     } catch {
-      setError('Could not delete your account. Stay signed in and try again, or email support from the Support page.')
+      setDeletionError('Could not delete your account. Stay signed in and try again, or email support from the Support page.')
       setDeletingAccount(false)
       return
     }
@@ -771,11 +782,11 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
 
       <AlertDialog
         open={confirmDelete !== null}
-        onOpenChange={(open) => { if (!open && !deletingAccount) setConfirmDelete(null) }}
+        onOpenChange={(open) => { if (!open) dismissDeleteConfirmation() }}
       >
         <AlertDialogContent
           className="delete-dialog sm:max-w-md"
-          overlayProps={{ onClick: () => { if (!deletingAccount) setConfirmDelete(null) } }}
+          overlayProps={{ onClick: dismissDeleteConfirmation }}
           onCloseAutoFocus={(event) => {
             // The dialog is opened from state, not a Radix Trigger, so return focus by hand.
             event.preventDefault()
@@ -789,6 +800,9 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
               agent access, and sign-in. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {deletionError && (
+            <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{deletionError}</p>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deletingAccount}>Cancel</AlertDialogCancel>
             <Button
