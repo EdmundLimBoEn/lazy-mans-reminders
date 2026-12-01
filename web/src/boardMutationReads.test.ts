@@ -280,6 +280,30 @@ function editForm() {
   return render().find(node => node.type === 'form' && nodes(node).some(child => child.props['aria-label'] === 'Save reminder'))!.props
 }
 
+it('disables Move controls while editing and allows reordering after Cancel', async () => {
+  stored.push({ ...original, id: 'second', text: 'Second', sort_order: 1 })
+  await hooks.load!()
+  expect(control('Move "Second" up').disabled).toBe(false)
+  control('Edit "Original"').onClick!()
+
+  const moveUp = control('Move "Second" up')
+  expect(moveUp.disabled).toBe(true)
+  expect(control('Move "Second" down').disabled).toBe(true)
+  moveUp.onClick!()
+  expect(db.rpc.mock.calls.filter(([name]) => name === 'reorder_reminders')).toEqual([])
+  expect(displayed()).toEqual(['Original', 'Second'])
+
+  control('Cancel editing').onClick!()
+  expect(control('Move "Original" down').disabled).toBe(false)
+  expect(control('Move "Second" up').disabled).toBe(false)
+  control('Move "Second" up').onClick!()
+  expect(db.rpc.mock.calls.filter(([name]) => name === 'reorder_reminders')).toEqual([['reorder_reminders', { p_ids: ['second', 'note'] }]])
+  expect(displayed()).toEqual(['Second', 'Original'])
+  stored = stored.map(row => ({ ...row, sort_order: row.id === 'second' ? 0 : 1 }))
+  await vi.waitFor(() => expect(control('Move "Original" up').disabled).toBe(false))
+  expect(displayed()).toEqual(['Second', 'Original'])
+})
+
 it('unlocks drag handles and Move actions after refresh removes the edited reminder', async () => {
   stored.push(
     { ...original, id: 'second', text: 'Second', sort_order: 1 },
