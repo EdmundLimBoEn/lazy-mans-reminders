@@ -276,6 +276,45 @@ it('retries a committed create with a lost response and still allows a later ide
   expect(rows.size).toBe(2)
 })
 
+it('reconciles a legacy UUID create acknowledgment without rendering it as a row', async () => {
+  render().button('Cancel edit').onClick()
+  const refresh = deferred<Response>()
+  let created = { ...routine, text: 'Water plants' }
+  const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'GET') return refresh.promise
+    created = { ...created, id: JSON.parse(String(init?.body)).p_id }
+    return Response.json(created.id)
+  })
+  const client = new PostgrestClient('https://example.test', { fetch })
+  db.from.mockImplementation(table => client.from(table))
+  db.rpc.mockImplementation((name, args) => client.rpc(name, args))
+  render().change('routine-text', created.text)
+
+  const saving = render().form.onSubmit({ preventDefault() {} })
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(fetch.mock.calls[1][1]?.method).toBe('GET')
+  const pending = render()
+  expect(pending.alert).toBeUndefined()
+  expect(pending.tree.filter(node => node.type === 'li').map(row => row.key)).toEqual([routine.id])
+  expect(pending.text.value).toBe('')
+  expect(pending.submit.disabled).toBe(true)
+  pending.change('routine-text', 'Next draft')
+  expect(render().text.value).toBe('Next draft')
+  await render().form.onSubmit({ preventDefault() {} })
+  expect(db.rpc).toHaveBeenCalledTimes(1)
+
+  refresh.resolve(Response.json([routine, created]))
+  await saving
+  const view = render()
+  expect(view.tree.filter(node => node.type === 'li').map(row => row.key)).toEqual([routine.id, created.id])
+  expect(view.tree.some(node => node.props.children === created.text)).toBe(true)
+  expect(view.text.value).toBe('Next draft')
+  expect(view.submit.disabled).toBe(false)
+  expect(view.button('Edit').disabled).toBe(false)
+  expect(view.alert).toBeUndefined()
+  expect(db.rpc).toHaveBeenCalledTimes(1)
+})
+
 it('keeps a successful create visible when its refresh rejects', async () => {
   render().button('Cancel edit').onClick()
   mockRead(Promise.resolve({ data: [], error: null }))
