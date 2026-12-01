@@ -422,6 +422,33 @@ it('updates input and Add capacity after phone preference inserts/updates withou
   expect(db.removeChannel).toHaveBeenCalledWith(subscription.channel)
 })
 
+it.each([false, true])('clears only the preference alert on a same-user update (action error: %s)', async actionError => {
+  const prefs = deferred<PrefsResult>()
+  prefsReads.push(prefs)
+  const subscription = subscribeToCapacity()
+  try {
+    prefs.resolve({ data: null, error: { message: 'Preferences unavailable' } })
+    await vi.waitFor(() => expect(hasCopy('Preferences unavailable')).toBe(true))
+    if (actionError) {
+      db.auth.signOut.mockRejectedValueOnce(new Error('storage unavailable'))
+      control('Sign out').onClick!()
+      await Promise.resolve()
+    }
+
+    subscription.emit(8, 'another-user')
+    expect(hasCopy('Preferences unavailable')).toBe(true)
+    expect(render().some(node => Array.isArray(node.props.children) && node.props.children.join('') === '1/6 thing on your mind')).toBe(true)
+
+    subscription.emit(8)
+    expect(render().some(node => Array.isArray(node.props.children) && node.props.children.join('') === '1/8 thing on your mind')).toBe(true)
+    expect(hasCopy('Preferences unavailable')).toBe(false)
+    expect(hasCopy('storage unavailable')).toBe(actionError)
+    expect(render().some(node => node.type === Alert)).toBe(actionError)
+  } finally {
+    subscription.cleanup()
+  }
+})
+
 it('does not let a pending board read overwrite newer phone capacity', async () => {
   stored = Array.from({ length: 6 }, (_, index) => ({ ...original, id: String(index) }))
   await hooks.load!()
