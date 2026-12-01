@@ -91,6 +91,9 @@ struct ReminderListView: View {
                 }
                 await refresh()
             }
+            .onChange(of: auth.session?.user.id) { _, _ in
+                draft.accountChanged()
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background { needsNudgeVisit = true }
             }
@@ -395,7 +398,7 @@ struct ReminderListView: View {
     }
 
     private var canAdd: Bool {
-        !atCapacity && !isReordering && !isDragging && draft.canSubmit
+        (!atCapacity || draft.canRetry(ownerID: auth.session?.user.id)) && !isReordering && !isDragging && draft.canSubmit
     }
 
     private var reorderDisabled: Bool {
@@ -486,14 +489,18 @@ struct ReminderListView: View {
     }
 
     private func addReminder() async {
-        if atCapacity {
+        if atCapacity && !draft.canRetry(ownerID: auth.session?.user.id) {
             presentError(ReminderBoardLimits.postItHint)
             return
         }
         guard canAdd, let userID = auth.session?.user.id else { return }
-        guard let value = draft.beginSubmission() else { return }
+        guard let submission = draft.beginSubmission(ownerID: userID) else { return }
         do {
-            let updated = try await ReminderStore.shared.create(text: value, userID: userID)
+            let updated = try await ReminderStore.shared.createAcknowledged(
+                text: submission.text, userID: submission.ownerID,
+                id: submission.id, reconcile: submission.isRetry
+            ).board
+            guard auth.session?.user.id == userID else { return }
             BoardDiscoveryNudge.recordSuccessfulAddition()
             error = nil
             animateBoard { reminders = updated }
@@ -504,9 +511,10 @@ struct ReminderListView: View {
                 notification: .announcement,
                 argument: "Reminder added"
             )
-            draft.finishSubmission(succeeded: true)
+            draft.finishSubmission(id: submission.id, succeeded: true)
         } catch {
-            draft.finishSubmission(succeeded: false)
+            guard auth.session?.user.id == userID else { return }
+            draft.finishSubmission(id: submission.id, succeeded: false)
             presentError(error.localizedDescription)
         }
     }
