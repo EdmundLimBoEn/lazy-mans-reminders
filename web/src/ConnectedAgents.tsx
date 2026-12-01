@@ -12,18 +12,22 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
   const load = useCallback(async () => {
     const generation = ++readGeneration.current
     setError('')
-    const response = await fetch(`${MCP_ORIGIN}/grants`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    })
-    const body = await response.json().catch(() => null)
-    if (generation !== readGeneration.current) return
-    const parsed = parseGrantList(body)
-    if (!response.ok || !parsed) {
-      setError('Could not load connected agents.')
-      return
+    try {
+      const response = await fetch(`${MCP_ORIGIN}/grants`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+      const body = await response.json().catch(() => null)
+      if (generation !== readGeneration.current) return
+      const parsed = parseGrantList(body)
+      if (!response.ok || !parsed) {
+        setError('Could not load connected agents.')
+        return
+      }
+      setError('')
+      setGrants(parsed)
+    } catch {
+      if (generation === readGeneration.current) setError('Could not load connected agents.')
     }
-    setError('')
-    setGrants(parsed)
   }, [accessToken])
 
   const currentLoad = useRef(load)
@@ -33,11 +37,7 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
 
   useEffect(() => {
     const requests = readGeneration
-    const loading = load()
-    const generation = requests.current
-    void loading.catch(() => {
-      if (generation === requests.current) setError('Could not load connected agents.')
-    })
+    void load()
     return () => { ++requests.current }
   }, [load])
 
