@@ -301,6 +301,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
         {editingId && <Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel edit</Button>}</div>
     </form>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {readError && <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => void load()}>Retry</Button>}
     {loading ? <p role="status" className="text-sm">Loading routines…</p>
       : routines.length > 0 ? <ul className="grid gap-3" aria-label="Routine reminders">{routineRows.map(({ routine, content }) => <li key={routine.id} className="grid gap-2 rounded-lg border p-4">
         {content}
