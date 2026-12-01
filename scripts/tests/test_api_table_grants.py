@@ -394,7 +394,14 @@ class ApiTableGrantsTests(_DisposableDatabase):
             from generate_series(1, 49);
           set local role authenticated;
           set local request.jwt.claim.sub = '{owner}';
-          select public.create_routine_reminder('{routine_id}', '{owner}', 'Uniform', 7, current_date, '19:00', 'UTC');
+          do $$ declare
+            created jsonb;
+          begin
+            created := public.create_routine_reminder('{routine_id}', '{owner}', 'Uniform', 7, current_date, '19:00', 'UTC');
+            assert created = (select to_jsonb(r) - 'user_id' - 'created_at'
+              from public.routine_reminders r where id = '{routine_id}'), 'Create must return the stored display row';
+            assert (created->>'next_run_at')::timestamptz > now(), 'Create must return the calculated next run';
+          end $$;
           reset role;
           update public.routine_reminders set next_run_at = now() - interval '1 minute'
             where id = '{routine_id}';
@@ -407,7 +414,8 @@ class ApiTableGrantsTests(_DisposableDatabase):
           do $$ begin
             assert public.create_routine_reminder(
               '{routine_id}', '{owner}', 'Uniform', 7, current_date, '19:00', 'UTC'
-            ) = '{routine_id}'::uuid, 'Retry must return the original routine even at quota';
+            ) = (select to_jsonb(r) - 'user_id' - 'created_at'
+              from public.routine_reminders r where id = '{routine_id}'), 'Retry must return the original routine even at quota';
             assert (select count(*) from public.routine_reminders where text = 'Uniform') = 1;
           end $$;
           set local request.jwt.claim.sub = '{OTHER}';
