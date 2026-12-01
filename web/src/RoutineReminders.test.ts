@@ -818,6 +818,49 @@ it.each(['save'])('keeps the draft when %s returns a database error', async (sta
   expect(render().alert).toBe('Failed')
 })
 
+it.each([false, true])('clears a failed edit when cancelling or switching routines (list error: %s)', async readFailed => {
+  const other = { ...routine, id: 'routine-2', text: 'Other routine' }
+  mockRead(Promise.resolve({ data: [routine, other], error: null }))
+  await hooks.load!()
+  if (readFailed) {
+    mockRead(Promise.resolve({ data: null, error: { message: 'List read failed' } }))
+    await hooks.load!()
+  }
+
+  async function failEdit() {
+    const query = { eq: vi.fn() }
+    query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult({ error: { message: 'Edit failed' } }))
+    db.from.mockReturnValueOnce({ update: () => query })
+    await render().form.onSubmit({ preventDefault() {} })
+    expect(render().alert).toBe('Edit failed')
+  }
+
+  function expectListError() {
+    const view = render()
+    expect(view.alert).toBe(readFailed ? 'List read failed' : undefined)
+    expect(view.tree.some(node => node.props.children === 'Retry')).toBe(readFailed)
+  }
+
+  function openOther() {
+    const row = render().tree.find(node => node.type === 'li' && node.key === other.id)!
+    nodes(row).find(node => node.props.children === 'Edit')!.props.onClick()
+    expect(render().text.value).toBe(other.text)
+    expect(render().submit.children).toBe('Save routine')
+    expectListError()
+  }
+
+  await failEdit()
+  render().button('Cancel edit').onClick()
+  expect(render().submit.children).toBe('Add routine')
+  expectListError()
+  openOther()
+
+  render().button('Edit').onClick()
+  render().change('routine-text', 'Changed original')
+  await failEdit()
+  openOther()
+})
+
 // Start the real subscription effect and drive recovery without row notifications.
 afterEach(() => { vi.unstubAllGlobals() })
 it('retries failed initial and subscription reads while online without changing the draft', async () => {
