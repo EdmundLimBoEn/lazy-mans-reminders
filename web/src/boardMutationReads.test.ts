@@ -304,6 +304,30 @@ it('disables Move controls while editing and allows reordering after Cancel', as
   expect(displayed()).toEqual(['Second', 'Original'])
 })
 
+it('disables Move controls while adding a third reminder', async () => {
+  stored.push({ ...original, id: 'second', text: 'Second', sort_order: 1 })
+  await hooks.load!()
+  const labels = ['Move "Original" down', 'Move "Second" up']
+  for (const label of labels) expect(control(label).disabled).toBe(false)
+
+  mutate('add')
+  expect(db.insert).toHaveBeenCalledTimes(1)
+  for (const label of labels) {
+    const move = control(label)
+    expect(move.disabled).toBe(true)
+    move.onClick!()
+  }
+  expect(db.rpc.mock.calls.filter(([name]) => name === 'reorder_reminders')).toEqual([])
+  expect(displayed()).toEqual(['Original', 'Second'])
+
+  stored.push({ ...original, id: 'new', text: 'New', sort_order: 2 })
+  write.resolve({ error: null })
+  await vi.waitFor(() => {
+    for (const label of labels) expect(control(label).disabled).toBe(false)
+  })
+  expect(displayed()).toEqual(['Original', 'Second', 'New'])
+})
+
 it('unlocks drag handles and Move actions after refresh removes the edited reminder', async () => {
   stored.push(
     { ...original, id: 'second', text: 'Second', sort_order: 1 },
