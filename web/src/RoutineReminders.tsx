@@ -160,10 +160,12 @@ export function RoutineReminders({ userId }: { userId: string }) {
       if (editingId) {
         const original = editStart.current!
         if (values.text !== original.text) patch.text = values.text
-        if (schedule.interval_days !== original.interval_days || schedule.start_date !== original.start_date ||
-            schedule.local_time !== original.local_time || schedule.timezone !== original.timezone) {
-          Object.assign(patch, schedule)
+        if (schedule.interval_days !== original.interval_days || schedule.start_date !== original.start_date) {
+          patch.interval_days = schedule.interval_days
+          patch.start_date = schedule.start_date
         }
+        if (schedule.local_time !== original.local_time) patch.local_time = schedule.local_time
+        if (schedule.timezone !== original.timezone) patch.timezone = schedule.timezone
         if (Object.keys(patch).length === 0) {
           reset()
           return
