@@ -151,7 +151,7 @@ it('keeps a newer token-refresh read when the revoke follow-up read rejects', as
   })
 })
 
-it('invalidates pending reads as soon as revocation begins', async () => {
+it('keeps pending reads while revocation is in progress', async () => {
   const stale = deferred<Response>()
   const revoke = deferred<Response>()
   fetchMock.mockReturnValueOnce(stale.promise)
@@ -159,9 +159,9 @@ it('invalidates pending reads as soon as revocation begins', async () => {
   hooks.effect!()
   fetchMock.mockReturnValueOnce(revoke.promise)
   render().find(node => node.props.onClick)!.props.onClick!()
-  stale.resolve(response([{ ...agent, clientName: 'Stale name' }]))
+  stale.resolve(response([{ ...agent, clientName: 'Updated name' }]))
   await new Promise(resolve => setTimeout(resolve, 0))
-  expect(names()).toEqual(['Test agent'])
+  expect(names()).toEqual(['Updated name'])
   revoke.resolve(new Response(null, { status: 500 }))
   await vi.waitFor(() => expect(error()).toBe('Could not revoke that agent.'))
   expect(render().find(node => node.props.onClick)!.props.disabled).toBe(false)
@@ -196,4 +196,31 @@ it.each([204, 503])('reconciles the displayed agents after revoke returns %i', a
     ? 'Could not load connected agents.' : 'Could not revoke that agent.'))
   expect(names()).toEqual(status === 204 ? ['Other agent'] : ['Test agent', 'Other agent'])
   expect(fetchMock).toHaveBeenCalledTimes(status === 204 ? 4 : 3)
+})
+
+it.each(['http error', 'rejection'])('keeps the refreshed agent list alongside a revoke %s', async outcome => {
+  const revoke = deferred<Response>()
+  const fresh = deferred<Response>()
+  const newlyConnected = { id: 'grant-456', clientName: 'New agent' }
+  fetchMock.mockReturnValueOnce(revoke.promise)
+  render().find(node => node.props.onClick)!.props.onClick!()
+
+  fetchMock.mockReturnValueOnce(fresh.promise)
+  render('refreshed-token')
+  hooks.effect!()
+
+  const revokeError = outcome === 'http error'
+    ? 'Could not revoke that agent.' : 'Could not reach the agent connector.'
+  if (outcome === 'http error') revoke.resolve(new Response(null, { status: 503 }))
+  else revoke.reject(new Error('Offline'))
+  await vi.waitFor(() => expect(error()).toBe(revokeError))
+
+  fresh.resolve(response([agent, newlyConnected]))
+  await vi.waitFor(() => {
+    const view = render('refreshed-token')
+    expect(view.filter(node => node.type === 'strong').map(node => node.props.children)).toEqual(['Test agent', 'New agent'])
+    expect(view.find(node => node.props.role === 'alert')?.props.children).toBe(revokeError)
+    expect(view.filter(node => node.props.onClick).every(node => !node.props.disabled)).toBe(true)
+  })
+  expect(fetchMock).toHaveBeenCalledTimes(3)
 })
