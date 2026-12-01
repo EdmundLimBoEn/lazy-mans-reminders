@@ -72,7 +72,8 @@ type Result = { data: Row[]; error: null } | { data: null; error: { message: str
 const readScope = vi.fn()
 let stored: Row[]
 let reads: ReturnType<typeof deferred<Result>>[]
-let prefsReads: ReturnType<typeof deferred<{ data: { max_lines: number }; error: null }>>[]
+type PrefsResult = { data: { max_lines: number }; error: null } | { data: null; error: { message: string } }
+let prefsReads: ReturnType<typeof deferred<PrefsResult>>[]
 let write: ReturnType<typeof deferred<{ error: { message: string; details?: string } | null }>>
 
 beforeEach(async () => {
@@ -540,6 +541,18 @@ it('loads reminders independently of a pending or rejected preference read', asy
   }
   await vi.waitFor(() => expect(hasCopy('Preferences unavailable')).toBe(true))
   expect(displayed()).toEqual(['Original'])
+})
+
+it('shows refreshed reminders and a resolved preference error together', async () => {
+  const prefs = deferred<PrefsResult>()
+  prefsReads.push(prefs)
+  stored = [{ ...original, text: 'Refreshed' }]
+  const loading = hooks.load!()
+  prefs.resolve({ data: null, error: { message: 'Preferences unavailable' } })
+  await loading
+  expect(displayed()).toEqual(['Refreshed'])
+  expect(hasCopy('Preferences unavailable')).toBe(true)
+  expect(render().some(node => Array.isArray(node.props.children) && node.props.children.join('') === '1/6 thing on your mind')).toBe(true)
 })
 
 it('keeps a preference rejection visible when reminders arrive later', async () => {

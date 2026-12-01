@@ -130,6 +130,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
           .eq('user_id', session.user.id)
           .maybeSingle()
         if (sequence !== loadSequence.current || revision !== prefsRevision.current) return
+        if (prefsResult.error) throw prefsResult.error
         const synced = prefsResult.data?.max_lines
         if (typeof synced === 'number' && synced >= 1) {
           setMaxLines(effectiveMaximum(synced))
