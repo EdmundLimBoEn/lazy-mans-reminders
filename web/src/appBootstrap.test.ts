@@ -37,6 +37,7 @@ type Props = {
   title?: string
   label?: string
   session?: unknown
+  onAccountDeleted?: (manual: boolean) => void
   href?: string
   onClick?: MouseEventHandler<HTMLAnchorElement>
   onNavigate?: (path: string) => void
@@ -184,4 +185,32 @@ it('keeps the board signed out if an earlier session read finishes late', async 
   finishRead()
   await Promise.resolve()
   expect(render().some(node => node.type === SignIn)).toBe(true)
+})
+
+it('keeps deletion instructions after sign-out but clears them for a replacement account', async () => {
+  const accountA = { user: { id: 'A' } }
+  const accountB = { user: { id: 'B' } }
+  auth.getSession.mockResolvedValue({ data: { session: accountA } })
+  start()
+  await Promise.resolve()
+
+  const notice = 'Your account and reminder data were deleted. Apple access could not be revoked automatically.'
+  const instructions = 'Follow Apple’s instructions to stop using Sign in with Apple for Notepad.'
+  render().find(node => node.props.session === accountA)!.props.onAccountDeleted!(true)
+  const emit = auth.onAuthStateChange.mock.lastCall![0]
+
+  emit('SIGNED_OUT', null)
+  const signedOut = render()
+  expect(signedOut.some(node => node.type === SignIn)).toBe(true)
+  expect(signedOut.some(node => node.props.children === notice)).toBe(true)
+  expect(signedOut.some(node => node.props.children === instructions)).toBe(true)
+
+  emit('SIGNED_IN', accountB)
+  const replacement = render()
+  expect(replacement.some(node => node.props.session === accountB)).toBe(true)
+  expect(replacement.some(node => node.props.children === notice)).toBe(false)
+  expect(replacement.some(node => node.props.children === instructions)).toBe(false)
+
+  emit('SIGNED_OUT', null)
+  expect(render().some(node => node.props.children === notice)).toBe(false)
 })
