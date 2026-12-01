@@ -12,6 +12,7 @@ grant usage on schema auth to authenticated;
 create publication supabase_realtime;
 \ir ../../supabase/migrations/202608060001_create_reminders.sql
 \ir ../../supabase/migrations/20261010040000_reorder_reminders.sql
+\ir ../../supabase/migrations/20261201000300_reorder_changed_positions_only.sql
 grant select, insert, update, delete on public.reminders to authenticated;
 insert into auth.users values ('00000000-0000-0000-0000-000000000001'), ('00000000-0000-0000-0000-000000000002');
 insert into public.reminders (id, user_id, text, sort_order, is_done) values
