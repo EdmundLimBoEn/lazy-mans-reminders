@@ -55,6 +55,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const [maxLines, setMaxLines] = useState(DEFAULT_LOCK_SCREEN_MAX_LINES)
   const prefsRevision = useRef(0)
   const loadSequence = useRef(0)
+  const appliedRead = useRef(0)
   const cleanupRef = useRef({ pending: false, nextAttemptAt: 0 })
   const reorderingRef = useRef(false)
   const addingRef = useRef(false)
@@ -132,6 +133,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     if (fetchError) setError(fetchError.message)
     else {
       const refreshed = data ?? []
+      appliedRead.current = sequence
       setReminders(refreshed)
       if (submittedDraft.current && refreshed.some(item => item.id === submittedDraft.current?.id)) {
         submittedDraft.current = null
@@ -241,21 +243,30 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       ++loadSequence.current
       setError('')
       setReminders((items) => items.map((item) => item.id === id ? optimistic : item))
-      const { error: updateError } = await (changes.is_done === false
-        ? supabase.rpc('reopen_reminder', {
-          p_user_id: session.user.id, p_reminder_id: id, p_text: changes.text ?? null,
-        })
-        : supabase.from('reminders').update(changes).eq('id', id).eq('user_id', session.user.id))
-        .select('id')
-        .single()
-      if (updateError) {
+      let failure: string | null = null
+      try {
+        const { error: updateError } = await (changes.is_done === false
+          ? supabase.rpc('reopen_reminder', {
+            p_user_id: session.user.id, p_reminder_id: id, p_text: changes.text ?? null,
+          })
+          : supabase.from('reminders').update(changes).eq('id', id).eq('user_id', session.user.id))
+          .select('id')
+          .single()
+        if (updateError) failure = reminderErrorMessage(updateError)
+      } catch (error) {
+        failure = agentKeyErrorMessage(error)
+      }
+      if (failure !== null) {
         // Restore only our optimistic row; preserve any newer state from a read.
         setReminders((items) => items.map((item) => item === optimistic ? previous : item))
-        setError(reminderErrorMessage(updateError))
+        setError(failure)
       }
-      // Invalidate reads started during the write and reconcile acknowledged state.
+      // Invalidate reads started during the write and reconcile even if its acknowledgement was lost.
       await load()
-      return !updateError
+      return failure === null
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
+      return false
     } finally {
       pendingMutationsRef.current.delete(id)
       setPendingMutations(new Set(pendingMutationsRef.current))
@@ -271,19 +282,29 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     try {
       ++loadSequence.current
       setError('')
+      const previousRead = appliedRead.current
       setReminders((items) => items.filter((item) => item.id !== id))
-      const { error: deleteError } = await supabase
-        .from('reminders')
-        .delete()
-        .eq('id', id)
-        .eq('user_id', session.user.id)
-      if (deleteError) {
-        // The per-row guard remains held through rollback and reconciliation.
-        setReminders((items) => items.some((item) => item.id === id) ? items : [...items, previous])
-        setError(deleteError.message)
+      let failure: string | null = null
+      try {
+        const { error: deleteError } = await supabase
+          .from('reminders')
+          .delete()
+          .eq('id', id)
+          .eq('user_id', session.user.id)
+        if (deleteError) failure = deleteError.message
+      } catch (error) {
+        failure = agentKeyErrorMessage(error)
+      }
+      if (failure !== null) {
+        // A newer successful read may already confirm that the row is absent.
+        setReminders((items) => appliedRead.current !== previousRead || items.some((item) => item.id === id) ? items : [...items, previous])
+        setError(failure)
       }
       await load()
-      return !deleteError
+      return failure === null
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
+      return false
     } finally {
       pendingMutationsRef.current.delete(id)
       setPendingMutations(new Set(pendingMutationsRef.current))

@@ -62,12 +62,14 @@ function displayed() {
 }
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => { resolve = done })
-  return { promise, resolve }
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 const original = { id: 'note', user_id: 'user', text: 'Original', sort_order: 0, is_done: false, created_at: '2026-01-01' }
 type Row = typeof original
 type Result = { data: Row[]; error: null } | { data: null; error: { message: string } }
+const readScope = vi.fn()
 let stored: Row[]
 let reads: ReturnType<typeof deferred<Result>>[]
 let write: ReturnType<typeof deferred<{ error: { message: string; details?: string } | null }>>
@@ -85,7 +87,7 @@ beforeEach(async () => {
   db.rpc.mockResolvedValue({ error: null })
   db.from.mockImplementation((table: string) => {
     const query = {
-      select: () => query, eq: () => query, order: () => query,
+      select: () => query, eq: (column: string, value: string) => { readScope(table, column, value); return query }, order: () => query,
       maybeSingle: async () => ({ data: { max_lines: 6 }, error: null }),
       then: (resolve: (result: Result) => void) => {
         const pending = reads.shift()
@@ -162,6 +164,32 @@ it('reloads persisted state when an optimistic deletion fails', async () => {
   await vi.waitFor(() => expect(displayed()).toEqual(['Original']))
 })
 
+it.each([
+  ['edit', false], ['delete', false], ['edit', true], ['delete', true],
+] as const)('reconciles a rejected %s with committed=%s', async (operation, committed) => {
+  const acknowledged = mutate(operation)
+  const recovery = deferred<Result>()
+  reads.push(recovery)
+  readScope.mockClear()
+  stored = committed ? acknowledged : [{ ...original, text: 'Authoritative' }]
+  write.reject(new Error('Lost acknowledgement'))
+  await vi.waitFor(() => expect(reads).toHaveLength(0))
+  expect(readScope).toHaveBeenCalledWith('reminders', 'user_id', 'user')
+  expect(control('Complete "Original"').disabled).toBe(true)
+  recovery.resolve({ data: stored, error: null })
+  await vi.waitFor(() => expect(displayed()).toEqual(stored.map(row => row.text)))
+  if (stored.length) {
+    const label = stored[0].text
+    await vi.waitFor(() => expect(control(`Complete "${label}"`).disabled).toBe(false))
+    if (operation === 'edit') control('Cancel editing').onClick!()
+    write = deferred()
+    control(`Complete "${label}"`).onClick!()
+    stored = [{ ...stored[0], is_done: true }]
+    write.resolve({ error: null })
+    await vi.waitFor(() => expect(control(`Mark "${label}" active`).disabled).toBe(false))
+  }
+})
+
 it.each(['edit', 'complete', 'delete'])('rolls back a failed %s before an unavailable recovery read', async operation => {
   const recovery = deferred<Result>()
   reads.push(recovery)
@@ -215,6 +243,34 @@ it.each(['complete', 'delete'])('failed %s rollback preserves a newer fetched ro
   recovery.resolve({ data: null, error: { message: 'Offline read' } })
   await vi.waitFor(() => expect(control('Complete "Newer"').disabled).toBe(false))
   expect(displayed()).toEqual(['Newer'])
+})
+
+it.each(['edit', 'delete'] as const)('rejected %s preserves a newer fetched row during recovery', async operation => {
+  mutate(operation)
+  stored = [{ ...original, text: 'Newer' }]
+  await hooks.load!()
+  const recovery = deferred<Result>()
+  reads.push(recovery)
+  write.reject(new Error('Lost acknowledgement'))
+  await vi.waitFor(() => expect(reads).toHaveLength(0))
+  expect(displayed()).toEqual(['Newer'])
+  recovery.resolve({ data: null, error: { message: 'Offline read' } })
+  await vi.waitFor(() => expect(control('Complete "Newer"').disabled).toBe(false))
+  expect(displayed()).toEqual(['Newer'])
+})
+
+it('does not resurrect a deleted row after a newer read confirms its absence', async () => {
+  mutate('delete')
+  stored = []
+  await hooks.load!()
+  const recovery = deferred<Result>()
+  reads.push(recovery)
+  write.reject(new Error('Lost acknowledgement'))
+  await vi.waitFor(() => expect(reads).toHaveLength(0))
+  expect(displayed()).toEqual([])
+  recovery.resolve({ data: null, error: { message: 'Offline read' } })
+  await vi.waitFor(() => expect(hasCopy('Offline read')).toBe(true))
+  expect(displayed()).toEqual([])
 })
 
 function editForm() {
