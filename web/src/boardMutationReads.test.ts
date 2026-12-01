@@ -555,6 +555,30 @@ it('shows refreshed reminders and a resolved preference error together', async (
   expect(render().some(node => Array.isArray(node.props.children) && node.props.children.join('') === '1/6 thing on your mind')).toBe(true)
 })
 
+it.each(['resolve', 'reject'] as const)('coalesces ten board loads into one pending preference read and one follow-up (%s)', async outcome => {
+  const pending = Array.from({ length: 10 }, () => deferred<{ data: { max_lines: number }; error: null }>())
+  prefsReads.push(...pending)
+  db.from.mockClear()
+
+  for (let index = 0; index < 10; index++) {
+    stored = [{ ...original, text: String(index) }]
+    await hooks.load!()
+    expect(displayed()).toEqual([String(index)])
+  }
+
+  const count = (table: string) => db.from.mock.calls.filter(([name]) => name === table).length
+  expect(count('reminders')).toBe(10)
+  expect(count('lock_screen_prefs')).toBe(1)
+  if (outcome === 'resolve') pending[0].resolve({ data: { max_lines: 1 }, error: null })
+  else pending[0].reject(new Error('Stale preferences'))
+  await vi.waitFor(() => expect(count('lock_screen_prefs')).toBe(2))
+  expect(hasCopy('Stale preferences')).toBe(false)
+  pending[1].resolve({ data: { max_lines: 8 }, error: null })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(count('lock_screen_prefs')).toBe(2)
+  expect(count('reminders')).toBe(10)
+})
+
 it('keeps a preference rejection visible when reminders arrive later', async () => {
   const prefs = deferred<{ data: { max_lines: number }; error: null }>()
   const rows = deferred<Result>()

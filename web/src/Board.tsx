@@ -59,7 +59,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const [exporting, setExporting] = useState(false)
   const exportGeneration = useRef(0)
   const [maxLines, setMaxLines] = useState(DEFAULT_LOCK_SCREEN_MAX_LINES)
-  const prefsRevision = useRef(0)
+  const prefsRead = useRef<{ running: boolean; pending: number | null; revision: number }>({ running: false, pending: null, revision: 0 })
   const loadSequence = useRef(0)
   const appliedRead = useRef(0)
   const cleanupRef = useRef({ pending: false, nextAttemptAt: 0 })
@@ -120,27 +120,37 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       })()
     }
 
-    const revision = prefsRevision.current
+    const preferences = prefsRead.current
+    preferences.pending = sequence
     setPrefsReadError('')
-    void (async () => {
-      try {
-        const prefsResult = await supabase
-          .from('lock_screen_prefs')
-          .select('max_lines')
-          .eq('user_id', session.user.id)
-          .maybeSingle()
-        if (sequence !== loadSequence.current || revision !== prefsRevision.current) return
-        if (prefsResult.error) throw prefsResult.error
-        const synced = prefsResult.data?.max_lines
-        if (typeof synced === 'number' && synced >= 1) {
-          setMaxLines(effectiveMaximum(synced))
+    if (!preferences.running) {
+      preferences.running = true
+      void (async () => {
+        while (preferences.pending !== null) {
+          const prefSequence = preferences.pending
+          preferences.pending = null
+          const revision = preferences.revision
+          try {
+            const prefsResult = await supabase
+              .from('lock_screen_prefs')
+              .select('max_lines')
+              .eq('user_id', session.user.id)
+              .maybeSingle()
+            if (prefSequence !== loadSequence.current || revision !== preferences.revision) continue
+            if (prefsResult.error) throw prefsResult.error
+            const synced = prefsResult.data?.max_lines
+            if (typeof synced === 'number' && synced >= 1) {
+              setMaxLines(effectiveMaximum(synced))
+            }
+          } catch (error) {
+            if (prefSequence === loadSequence.current && revision === preferences.revision) {
+              setPrefsReadError(agentKeyErrorMessage(error))
+            }
+          }
         }
-      } catch (error) {
-        if (sequence === loadSequence.current && revision === prefsRevision.current) {
-          setPrefsReadError(agentKeyErrorMessage(error))
-        }
-      }
-    })()
+        preferences.running = false
+      })()
+    }
 
     try {
       const { data, error: fetchError } = await supabase
@@ -173,6 +183,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   }, [session.user.id])
 
   useEffect(() => {
+    const preferences = prefsRead.current
     const recovery = connectionRefresh(async () => {
       if (reorderingRef.current) deferredRefreshRef.current = () => recovery.refresh()
       else await load()
@@ -200,13 +211,15 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
         ({ new: prefs }) => {
           if (!('user_id' in prefs) || !('max_lines' in prefs)) return
           if (prefs.user_id !== session.user.id || typeof prefs.max_lines !== 'number' || prefs.max_lines < 1) return
-          ++prefsRevision.current
+          ++preferences.revision
           setMaxLines(effectiveMaximum(prefs.max_lines))
         },
       )
       .subscribe(recovery.onStatus)
     return () => {
       recovery.dispose()
+      preferences.pending = null
+      ++preferences.revision
       deferredRefreshRef.current = null
       window.clearTimeout(reloadTimer)
       void supabase.removeChannel(channel)
