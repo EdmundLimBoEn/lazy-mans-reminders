@@ -28,6 +28,10 @@ type Props = {
   children?: ReactNode
   className?: string
   id?: string
+  role?: string
+  disabled?: boolean
+  value?: string
+  'aria-label'?: string
   onChange?: (event: { target: { value: string } }) => void
   onSubmit?: (event: { preventDefault(): void }) => Promise<void>
   onClick?: () => void
@@ -47,8 +51,9 @@ function names() {
 }
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => { resolve = done })
-  return { promise, resolve }
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 type ListResult = { data: { id: string; name: string; created_at: string; last_used_at: null; revoked_at: null }[]; error: null }
 const key = { id: 'k1', name: 'Cursor', created_at: '2026-01-01T00:00:00.000Z', last_used_at: null, revoked_at: null }
@@ -71,6 +76,7 @@ function mockFrom() {
 
 afterEach(() => {
   db.rpc.mockReset()
+  db.from.mockReset()
   hooks.states = []
   hooks.effect = undefined
 })
@@ -154,8 +160,89 @@ it('allows mint retry after a rejected request', async () => {
   mockFrom()
   const { mint } = keyHandlers()
   db.rpc.mockRejectedValueOnce(new Error('failed'))
-  await expect(mint()).rejects.toThrow('failed')
+  await expect(mint()).resolves.toBeUndefined()
+  expect(alert()).toBe('failed')
+  expect(createButton().disabled).toBe(false)
   db.rpc.mockResolvedValueOnce({ data: 'placeholder', error: null })
   await mint()
   expect(db.rpc).toHaveBeenCalledTimes(2)
+})
+
+
+function alert() {
+  return render().find(node => node.props.role === 'alert')?.props.children
+}
+
+function createButton() {
+  return render().find(node => node.props.children === 'Create key')!.props
+}
+
+it('surfaces a rejected revoke and allows retry', async () => {
+  mockFrom()
+  const initial = deferred<ListResult>()
+  lists.push(initial)
+  render()
+  hooks.effect!()
+  initial.resolve({ data: [key], error: null })
+  await vi.waitFor(() => expect(names()).toEqual(['Cursor']))
+
+  db.rpc.mockRejectedValueOnce(new Error('revoke failed'))
+  keyHandlers().revoke!()
+  await vi.waitFor(() => expect(alert()).toBe('revoke failed'))
+  expect(render().find(node => node.props.children === 'Revoke')!.props.disabled).toBe(false)
+  expect(names()).toEqual(['Cursor'])
+
+  db.rpc.mockResolvedValueOnce({ error: null })
+  keyHandlers().revoke!()
+  await vi.waitFor(() => expect(names()).toEqual([]))
+  expect(db.rpc).toHaveBeenCalledTimes(2)
+  expect(alert()).toBeUndefined()
+})
+
+it('keeps a minted value available when refresh rejects, without minting again on reload', async () => {
+  mockFrom()
+  const { mint } = keyHandlers()
+  const refresh = deferred<ListResult>()
+  lists.push(refresh)
+  db.rpc.mockResolvedValueOnce({ data: 'placeholder', error: null })
+  const pending = mint()
+  refresh.reject(new Error('refresh failed'))
+  await expect(pending).resolves.toBeUndefined()
+
+  expect(alert()).toBe('refresh failed')
+  expect(render().find(node => node.props['aria-label'] === 'New agent token')!.props.value).toBe('placeholder')
+  expect(render().find(node => node.props.id === 'agent-key-name')!.props.value).toBe('')
+  expect(createButton().disabled).toBe(true)
+
+  const retry = deferred<ListResult>()
+  lists.push(retry)
+  hooks.effect!()
+  retry.resolve({ data: [key], error: null })
+  await vi.waitFor(() => expect(names()).toEqual(['Cursor']))
+  expect(db.rpc).toHaveBeenCalledTimes(1)
+  expect(render().find(node => node.props['aria-label'] === 'New agent token')!.props.value).toBe('placeholder')
+})
+
+it('surfaces a rejected initial list read', async () => {
+  mockFrom()
+  const initial = deferred<ListResult>()
+  lists.push(initial)
+  render()
+  hooks.effect!()
+  initial.reject(new Error('list failed'))
+  await vi.waitFor(() => expect(alert()).toBe('list failed'))
+  expect(db.rpc).not.toHaveBeenCalled()
+})
+
+it('ignores a rejected stale list read after mint', async () => {
+  mockFrom()
+  const stale = deferred<ListResult>()
+  lists.push(stale)
+  render()
+  hooks.effect!()
+  db.rpc.mockResolvedValueOnce({ data: 'placeholder', error: null })
+  await keyHandlers().mint()
+  stale.reject(new Error('stale list failed'))
+  await Promise.resolve()
+  expect(alert()).toBeUndefined()
 })
