@@ -69,7 +69,7 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
       }
       ++readGeneration.current
       setGrants(previous => previous?.filter(grant => grant.id !== id) ?? null)
-      await currentLoad.current()
+      void currentLoad.current()
     } catch {
       reportFailure('Could not reach the agent connector.')
     } finally {

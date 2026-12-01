@@ -180,6 +180,36 @@ it('keeps a newer token-refresh read when the revoke follow-up read rejects', as
   })
 })
 
+it('allows another revoke while the previous follow-up list is pending', async () => {
+  const other = { id: 'grant-456', clientName: 'Other agent' }
+  fetchMock.mockResolvedValueOnce(response([agent, other]))
+  render()
+  hooks.effect!()
+  await vi.waitFor(() => expect(names()).toEqual(['Test agent', 'Other agent']))
+
+  const firstRefresh = deferred<Response>()
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+  fetchMock.mockReturnValueOnce(firstRefresh.promise)
+  render().find(node => node.props.children === 'Revoke')!.props.onClick!()
+  await vi.waitFor(() => expect(names()).toEqual(['Other agent']))
+
+  const secondRevoke = render().find(node => node.props.children === 'Revoke')!
+  expect(secondRevoke.props.disabled).toBe(false)
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+  fetchMock.mockResolvedValueOnce(response([]))
+  secondRevoke.props.onClick!()
+  await vi.waitFor(() => expect(names()).toEqual([]))
+  expect(fetchMock).toHaveBeenCalledTimes(6)
+  expect(fetchMock).toHaveBeenNthCalledWith(5, expect.stringMatching(/\/grants\/revoke$/), expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ grantId: other.id }),
+  }))
+
+  firstRefresh.resolve(response([other]))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(names()).toEqual([])
+  expect(error()).toBeUndefined()
+})
+
 it('keeps pending reads while revocation is in progress', async () => {
   const stale = deferred<Response>()
   const revoke = deferred<Response>()
