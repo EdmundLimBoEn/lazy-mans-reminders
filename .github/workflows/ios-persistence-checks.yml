@@ -9,6 +9,35 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  simulator-inputs:
+    name: Detect persistence simulator inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run-ios: ${{ steps.changes.outputs.run-ios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Detect simulator input changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$EVENT_NAME" != pull_request ]]; then
+            echo 'run-ios=true' >> "$GITHUB_OUTPUT"
+          else
+            # The PR merge checkout contains the base parent at depth 2.
+            changed=$(git diff --name-only --no-renames "$BASE_SHA" HEAD -- \
+              ios/ scripts/check-ios-toolchain.sh scripts/ios-simulator-unit-tests.sh \
+              scripts/select-ios-simulator.py .github/workflows/ios-persistence-checks.yml)
+            if [[ -n "$changed" ]]; then
+              echo 'run-ios=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'run-ios=false' >> "$GITHUB_OUTPUT"
+            fi
+          fi
   reorder-database:
     name: Reminder reorder database tests
     runs-on: ubuntu-latest
@@ -43,6 +72,8 @@ jobs:
           python3 scripts/tests/test_reopen_lock_order.py
   ios:
     name: iOS simulator tests
+    needs: simulator-inputs
+    if: needs.simulator-inputs.outputs.run-ios == 'true'
     runs-on: xcode-27
     timeout-minutes: 40
     steps:
