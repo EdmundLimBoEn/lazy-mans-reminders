@@ -681,6 +681,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const loadSequence = useRef(0)
+  const operationInFlight = useRef(false)
 
   const load = useCallback(async () => {
     const sequence = ++loadSequence.current
@@ -700,28 +701,38 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
   async function mint(event: FormEvent) {
     event.preventDefault()
     const trimmed = name.trim()
-    if (!trimmed || busy) return
+    if (!trimmed || operationInFlight.current) return
+    operationInFlight.current = true
     setBusy(true)
     setError('')
-    const { data, error: rpcError } = await supabase.rpc('mint_agent_token', { p_name: trimmed })
-    setBusy(false)
-    if (rpcError || typeof data !== 'string') {
-      setError(rpcError?.message ?? 'Could not create key')
-      return
+    try {
+      const { data, error: rpcError } = await supabase.rpc('mint_agent_token', { p_name: trimmed })
+      if (rpcError || typeof data !== 'string') {
+        setError(rpcError?.message ?? 'Could not create key')
+        return
+      }
+      setName('')
+      setMinted(data)
+      await load()
+    } finally {
+      operationInFlight.current = false
+      setBusy(false)
     }
-    setName('')
-    setMinted(data)
-    await load()
   }
 
   async function revoke(id: string) {
-    if (busy) return
+    if (operationInFlight.current) return
+    operationInFlight.current = true
     setBusy(true)
     setError('')
-    const { error: rpcError } = await supabase.rpc('revoke_agent_token', { p_id: id })
-    setBusy(false)
-    if (rpcError) setError(rpcError.message)
-    else await load()
+    try {
+      const { error: rpcError } = await supabase.rpc('revoke_agent_token', { p_id: id })
+      if (rpcError) setError(rpcError.message)
+      else await load()
+    } finally {
+      operationInFlight.current = false
+      setBusy(false)
+    }
   }
 
   const code = 'rounded bg-muted px-1 py-0.5 font-mono text-[0.8125em] text-foreground'
