@@ -215,6 +215,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
           if (prefs.user_id !== session.user.id || typeof prefs.max_lines !== 'number' || prefs.max_lines < 1) return
           ++preferences.revision
           setMaxLines(effectiveMaximum(prefs.max_lines))
+          setPrefsReadError('')
         },
       )
       .subscribe(recovery.onStatus)
