@@ -5,6 +5,8 @@ import { Label } from '@/components/ui/label'
 import { supabase } from './supabase'
 import { localDate, routineSummary, weeklyStartDate, WEEKDAYS, type Routine } from './lib/routines'
 
+const routineColumns = 'id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at'
+
 function formatNextRun(routine: Routine) {
   try {
     return new Date(routine.next_run_at).toLocaleString(undefined, { timeZone: routine.timezone })
@@ -46,7 +48,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
     const generation = ++readGeneration.current
     try {
       const { data, error } = await supabase.from('routine_reminders')
-        .select('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at')
+        .select(routineColumns)
         .eq('user_id', userId).order('created_at')
       if (generation !== readGeneration.current) return
       if (error) setReadError(error.message)
@@ -142,7 +144,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       let result
       try {
         if (editingId) {
-          result = await supabase.from('routine_reminders').update(values).eq('id', editingId).eq('user_id', userId).select('id').single()
+          result = await supabase.from('routine_reminders').update(values).eq('id', editingId).eq('user_id', userId).select(routineColumns).single()
         } else {
           createId.current ??= crypto.randomUUID()
           result = await supabase.rpc('create_routine_reminder', {
@@ -154,9 +156,10 @@ export function RoutineReminders({ userId }: { userId: string }) {
         // Invalidate reads started during the write, before reconciliation begins.
         readGeneration.current += 1
       }
-      const { error } = result
+      const { data, error } = result
       if (error) setMutationError(error.message)
       else {
+        if (editingId && data) setRoutines(current => current.map(row => row.id === data.id ? data : row))
         if (draftRevision.current === submittedRevision) reset()
         await load('Could not save routine')
       }

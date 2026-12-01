@@ -430,6 +430,40 @@ it('releases controls and clears the saved draft if refresh throws after a save'
   expect(render().alert).toBeUndefined()
 })
 
+it('preserves an acknowledged rename when refresh fails and the next edit changes only the time', async () => {
+  let stored = { ...routine }
+  const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'PATCH') {
+      stored = { ...stored, ...JSON.parse(String(init.body)), next_run_at: '2026-12-07T12:30:00Z' }
+      return Response.json(stored)
+    }
+    return Response.json({ message: 'Routine read failed' }, { status: 400 })
+  })
+  const client = new PostgrestClient('https://example.test', { fetch })
+  db.from.mockImplementation(table => client.from(table))
+  render().change('routine-text', 'Renamed routine')
+  await render().form.onSubmit({ preventDefault() {} })
+
+  const view = render()
+  expect(view.text.value).toBe('')
+  expect(view.submit.children).toBe('Add routine')
+  expect(view.alert).toBe('Routine read failed')
+  const row = view.tree.find(node => node.type === 'li')!
+  const paragraphs = nodes(row).filter(node => node.type === 'p').map(node => node.props.children)
+  expect(paragraphs).toContain('Renamed routine')
+  expect(paragraphs).not.toContain(routine.text)
+  expect(paragraphs).toContain(`Next: ${new Date(stored.next_run_at).toLocaleString(undefined, { timeZone: stored.timezone })} · ${stored.timezone}`)
+
+  view.button('Edit').onClick()
+  expect(render().text.value).toBe('Renamed routine')
+  render().change('routine-time', '20:30')
+  await render().form.onSubmit({ preventDefault() {} })
+  expect(stored.text).toBe('Renamed routine')
+  expect(stored.local_time).toBe('20:30')
+  expect(fetch).toHaveBeenCalledTimes(4)
+  expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get('select')).toBe('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at')
+})
+
 it('clears the draft after a successful save and refresh', async () => {
   const query = { eq: vi.fn() }
   query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult({ error: null }))
@@ -568,7 +602,7 @@ it('keeps a deleted routine draft when saving before deletion is refreshed', asy
   expect(init?.method).toBe('PATCH')
   expect(new URL(String(url)).searchParams.get('id')).toBe('eq.routine-1')
   expect(new URL(String(url)).searchParams.get('user_id')).toBe('eq.user-1')
-  expect(new URL(String(url)).searchParams.get('select')).toBe('id')
+  expect(new URL(String(url)).searchParams.get('select')).toBe('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at')
   expect(new Headers(init?.headers).get('Prefer')).toContain('return=representation')
 })
 
