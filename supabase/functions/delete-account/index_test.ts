@@ -826,6 +826,19 @@ for (
       expectedStatus: 401,
     },
     {
+      name: "an Auth rate limit",
+      authResponse: () =>
+        Response.json({ error_code: "over_request_rate_limit" }, {
+          status: 429,
+        }),
+      expectedStatus: 503,
+    },
+    {
+      name: "an Auth rate limit with an empty body",
+      authResponse: () => new Response(null, { status: 429 }),
+      expectedStatus: 503,
+    },
+    {
       name: "an Auth outage",
       authResponse: () => new Response(null, { status: 503 }),
       expectedStatus: 503,

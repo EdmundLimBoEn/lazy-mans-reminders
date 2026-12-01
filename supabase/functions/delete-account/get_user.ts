@@ -9,15 +9,24 @@ export async function getDeleteAccountUser(
   authorization: string,
   fetchImpl: typeof fetch = fetch,
 ) {
+  let rateLimited = false;
   const userClient = createClient(supabaseUrl, anonKey, {
-    global: { headers: { Authorization: authorization }, fetch: fetchImpl },
+    global: {
+      headers: { Authorization: authorization },
+      fetch: async (input, init) => {
+        const response = await fetchImpl(input, init);
+        // The SDK can lose the HTTP status when an error response has no JSON body.
+        rateLimited ||= response.status === 429;
+        return response;
+      },
+    },
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: { user }, error } = await userClient.auth.getUser();
   if (error) {
     return {
       user: null,
-      unavailable: isAuthRetryableFetchError(error) ||
+      unavailable: rateLimited || isAuthRetryableFetchError(error) ||
         (error.status ?? 0) >= 500,
     };
   }
