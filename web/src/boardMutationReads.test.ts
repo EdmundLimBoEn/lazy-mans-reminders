@@ -521,6 +521,58 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('loads reminders independently of a pending or rejected preference read', async () => {
+  const prefs = deferred<{ data: { max_lines: number }; error: null }>()
+  prefsReads.push(prefs)
+  hooks.states = []
+  render()
+  let finished = false
+  const loading = hooks.load!().then(() => { finished = true })
+  try {
+    await vi.waitFor(() => {
+      expect(displayed()).toEqual(['Original'])
+      expect(finished).toBe(true)
+    })
+    expect(hasCopy('Loading your board…')).toBe(false)
+  } finally {
+    prefs.reject(new Error('Preferences unavailable'))
+    await loading
+  }
+  await vi.waitFor(() => expect(hasCopy('Preferences unavailable')).toBe(true))
+  expect(displayed()).toEqual(['Original'])
+})
+
+it('keeps a preference rejection visible when reminders arrive later', async () => {
+  const prefs = deferred<{ data: { max_lines: number }; error: null }>()
+  const rows = deferred<Result>()
+  prefsReads.push(prefs)
+  reads.push(rows)
+  const loading = hooks.load!()
+  prefs.reject(new Error('Preferences unavailable'))
+  await vi.waitFor(() => expect(hasCopy('Preferences unavailable')).toBe(true))
+  rows.resolve({ data: [{ ...original, text: 'Refreshed' }], error: null })
+  await loading
+  expect(displayed()).toEqual(['Refreshed'])
+  expect(hasCopy('Preferences unavailable')).toBe(true)
+})
+
+it.each(['current', 'newer read', 'realtime'])('applies a late preference only if still current (%s)', async scenario => {
+  stored = Array.from({ length: 6 }, (_, index) => ({ ...original, id: String(index) }))
+  await hooks.load!()
+  const subscription = subscribeToCapacity()
+  await vi.waitFor(() => expect(db.from.mock.calls.filter(([table]) => table === 'lock_screen_prefs')).toHaveLength(3))
+  const prefs = deferred<{ data: { max_lines: number }; error: null }>()
+  prefsReads.push(prefs)
+  await hooks.load!()
+  expect(control('New reminder').disabled).toBe(true)
+  if (scenario === 'newer read') await hooks.load!()
+  if (scenario === 'realtime') subscription.emit(5)
+  prefs.resolve({ data: { max_lines: 8 }, error: null })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(control('New reminder').disabled).toBe(scenario !== 'current')
+  subscription.cleanup()
+})
+
 it('loads the initial board and finishes an edit while cleanup remains pending', async () => {
   const cleanup = deferred<{ error: null }>()
   db.rpc.mockReturnValue(cleanup.promise)
