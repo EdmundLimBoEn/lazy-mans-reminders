@@ -455,7 +455,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       const payload = buildAccountExport({
         email: session.user.email ?? null,
         userId: session.user.id,
-        maxLines: typeof prefs?.max_lines === 'number' ? prefs.max_lines : maxLines,
+        maxLines: prefs === null ? DEFAULT_LOCK_SCREEN_MAX_LINES : typeof prefs?.max_lines === 'number' ? prefs.max_lines : maxLines,
         reminders: (reminderRows ?? []) as AccountExportReminder[],
         routines: routines ?? [],
         agentKeys: (keys ?? []) as AccountExportAgentKey[],
