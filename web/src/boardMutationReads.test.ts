@@ -74,7 +74,7 @@ let stored: Row[]
 let reads: ReturnType<typeof deferred<Result>>[]
 type PrefsResult = { data: { max_lines: number } | null; error: null } | { data: null; error: { message: string } }
 let prefsReads: ReturnType<typeof deferred<PrefsResult>>[]
-let write: ReturnType<typeof deferred<{ error: { message: string; details?: string } | null }>>
+let write: ReturnType<typeof deferred<{ data?: Row; error: { message: string; details?: string } | null }>>
 
 beforeEach(async () => {
   vi.clearAllMocks()
@@ -98,7 +98,7 @@ beforeEach(async () => {
       },
       update: (changes: unknown) => { db.update(changes); return mutation },
       delete: () => { db.delete(); return mutation },
-      insert: (row: unknown) => { db.insert(row); return write.promise },
+      insert: (row: unknown) => { db.insert(row); return mutation },
     }
     const mutation = { eq: () => mutation, select: () => mutation, single: () => write.promise, then: write.promise.then.bind(write.promise) }
     expect(['reminders', 'lock_screen_prefs']).toContain(table)
@@ -136,7 +136,7 @@ it.each(['edit', 'complete', 'delete', 'add'])('%s invalidates pre-write reads a
   if (operation === 'delete') expect(displayed()).toEqual([])
   if (operation === 'complete') expect(control('Mark "Original" active')).toBeDefined()
   stored = acknowledged
-  write.resolve({ error: null })
+  write.resolve({ error: null, data: operation === 'add' ? stored.at(-1) : undefined })
   await vi.waitFor(() => expect(db.from.mock.calls.filter(([table]) => table === 'lock_screen_prefs')).toHaveLength(3))
   await vi.waitFor(() => expect(displayed()).toEqual(acknowledged.map(row => row.text)))
 })
@@ -361,7 +361,7 @@ it('disables Move controls while adding a third reminder', async () => {
   expect(displayed()).toEqual(['Original', 'Second'])
 
   stored.push({ ...original, id: 'new', text: 'New', sort_order: 2 })
-  write.resolve({ error: null })
+  write.resolve({ error: null, data: stored.at(-1) })
   await vi.waitFor(() => {
     for (const label of labels) expect(control(label).disabled).toBe(false)
   })
@@ -1102,7 +1102,7 @@ it('requests a server append at the integer position boundary', async () => {
   mutate('add')
   expect(db.insert).toHaveBeenCalledWith({ id: expect.any(String), text: 'New', user_id: 'user', sort_order: null })
   stored = [original, { ...original, id: 'new', text: 'New', sort_order: 1 }]
-  write.resolve({ error: null })
+  write.resolve({ error: null, data: stored.at(-1) })
   await vi.waitFor(() => expect(displayed()).toEqual(['Original', 'New']))
 })
 
@@ -1114,8 +1114,33 @@ it('drops a second add while the first insert is in flight', async () => {
   expect(db.insert).toHaveBeenCalledTimes(1)
   expect(db.insert).toHaveBeenCalledWith({ id: expect.any(String), text: 'New', user_id: 'user', sort_order: null })
   stored = [original, { ...original, id: 'new', text: 'New', sort_order: 1 }]
-  write.resolve({ error: null })
+  write.resolve({ error: null, data: stored.at(-1) })
   await vi.waitFor(() => expect(displayed()).toEqual(['Original', 'New']))
+})
+
+it('keeps an acknowledged add at capacity when reconciliation rejects', async () => {
+  stored = Array.from({ length: 5 }, (_, index) => ({ ...original, id: String(index), sort_order: index }))
+  await hooks.load!()
+  const capacity = () => nodes(render().find(node => node.props.id === 'board-capacity')).find(node => node.type === 'span')?.props.children
+  expect(capacity()).toEqual([5, '/', 6, ' ', 'things', ' on your mind'])
+  expect(control('New reminder').disabled).toBe(false)
+
+  const recovery = deferred<Result>()
+  reads.push(recovery)
+  mutate('add')
+  const inserted = { ...original, id: db.insert.mock.calls[0][0].id, text: 'New', sort_order: 5 }
+  stored.push(inserted)
+  write.resolve({ data: inserted, error: null })
+  await vi.waitFor(() => expect(reads).toHaveLength(0))
+  expect(displayed().filter(text => text === 'New')).toEqual(['New'])
+  recovery.reject(new Error('Offline read'))
+  await vi.waitFor(() => expect(hasCopy('Offline read')).toBe(true))
+  expect(displayed()).toHaveLength(6)
+  expect(displayed().filter(text => text === 'New')).toEqual(['New'])
+  expect(capacity()).toEqual([6, '/', 6, ' ', 'things', ' on your mind'])
+  expect(control('New reminder').value).toBe('')
+  expect(control('New reminder').disabled).toBe(true)
+  expect(render().find(node => node.props.children === 'Add')?.props.disabled).toBe(true)
 })
 
 it('shows existing full-board copy and prevents inserts at the phone budget', async () => {
@@ -1164,7 +1189,7 @@ it('retries a committed add whose response and recovery read were lost without d
     }
     stored.push({ ...original, ...row, id })
     if (submissions.length === 1) throw new Error('Lost acknowledgement')
-    return new Response(null, { status: 201 })
+    return new Response(JSON.stringify(stored.at(-1)), { status: 201 })
   })
   const client = new PostgrestClient('https://example.invalid/rest/v1', { fetch })
   const from = db.from.getMockImplementation()!
@@ -1200,12 +1225,13 @@ it('keeps a draft and its ID when the insert promise rejects outright', async ()
   const attempts: Row[] = []
   db.from.mockImplementation(table => ({
     ...from(table),
-    insert: async (row: Row) => {
+    insert: (row: Row) => ({ select: () => ({ single: async () => {
       attempts.push(row)
       if (attempts.length === 1) throw new Error('Offline')
-      stored.push({ ...original, ...row })
-      return { error: null }
-    },
+      const inserted = { ...original, ...row }
+      stored.push(inserted)
+      return { data: inserted, error: null }
+    } }) }),
   }))
   await submit()
   expect(control('New reminder').value).toBe('New')
