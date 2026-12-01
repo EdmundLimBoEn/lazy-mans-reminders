@@ -160,6 +160,46 @@ it.each(['before', 'after'])('reconciles a read started during an edit that retu
   expect(displayed()).toEqual(['Updated'])
 })
 
+it.each(['complete', 'delete'])('preserves acknowledged %s after a stale realtime refresh and failed follow-up read', async operation => {
+  stored.push({ ...original, id: 'other', text: 'Other', sort_order: 1 })
+  let notify!: () => void
+  const channel = {
+    on: vi.fn((_event, filter, callback) => {
+      if (filter.table === 'reminders') notify = callback
+      return channel
+    }),
+    subscribe: vi.fn().mockReturnThis(),
+  }
+  db.channel.mockReturnValue(channel)
+  render()
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    await vi.waitFor(() => expect(displayed()).toEqual(['Original', 'Other']))
+    mutate(operation)
+    const stale = deferred<Result>()
+    reads.push(stale)
+    notify()
+    await vi.waitFor(() => expect(reads).toHaveLength(0))
+    stale.resolve({ data: [{ ...original, text: 'Refreshed' }, stored[1]], error: null })
+    await vi.waitFor(() => expect(control('Complete "Refreshed"').disabled).toBe(true))
+
+    const recovery = deferred<Result>()
+    reads.push(recovery)
+    write.resolve({ error: null })
+    await vi.waitFor(() => expect(reads).toHaveLength(0))
+    recovery.resolve({ data: null, error: { message: 'Offline read' } })
+    await vi.waitFor(() => expect(hasCopy('Offline read')).toBe(true))
+    if (operation === 'complete') {
+      expect(control('Mark "Refreshed" active').disabled).toBe(false)
+      expect(displayed()).toEqual(['Other', 'Refreshed'])
+    } else {
+      expect(displayed()).toEqual(['Other'])
+    }
+  } finally {
+    if (typeof cleanup === 'function') cleanup()
+  }
+})
+
 it('reloads persisted state when an optimistic deletion fails', async () => {
   mutate('delete')
   expect(displayed()).toEqual([])

@@ -299,6 +299,8 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
         // Restore only our optimistic row; preserve any newer state from a read.
         setReminders((items) => items.map((item) => item === optimistic ? previous : item))
         setError(failure)
+      } else {
+        setReminders((items) => items.map((item) => item.id === id ? { ...item, ...changes } : item))
       }
       // Invalidate reads started during the write and reconcile even if its acknowledgement was lost.
       await load()
@@ -338,6 +340,8 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
         // A newer successful read may already confirm that the row is absent.
         setReminders((items) => appliedRead.current !== previousRead || items.some((item) => item.id === id) ? items : [...items, previous])
         setError(failure)
+      } else {
+        setReminders((items) => items.filter((item) => item.id !== id))
       }
       await load()
       return failure === null
