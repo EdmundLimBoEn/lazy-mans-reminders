@@ -9,7 +9,7 @@ const makeRow = (id: number, isDone: boolean, userId = 'owner') => ({
   sort_order: 0, created_at: '2026-01-01T00:00:00Z', completed_at: null, user_id: userId,
 })
 
-function database(rows: ReturnType<typeof makeRow>[], cap: number, failure?: 'page' | 'count' | 'missing-count' | 'preferences', afterFirstPage?: () => void) {
+function database(rows: ReturnType<typeof makeRow>[], cap: number, failure?: 'page' | 'count' | 'missing-count' | 'preferences', afterFirstPage?: () => void, beforeFirstPage?: () => void) {
   let pageRequests = 0
   const requests: { url: URL; method: string; headers: Headers }[] = []
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -22,7 +22,11 @@ function database(rows: ReturnType<typeof makeRow>[], cap: number, failure?: 'pa
       }
       return Response.json({ max_lines: 6 })
     }
-    if (method === 'GET' && pageRequests++ === 1) afterFirstPage?.()
+    if (method === 'GET') {
+      if (pageRequests === 0) beforeFirstPage?.()
+      if (pageRequests === 1) afterFirstPage?.()
+      pageRequests++
+    }
     const params = url.searchParams
     const filtered = rows.filter(row =>
       (!params.has('user_id') || params.get('user_id') === `eq.${row.user_id}`) &&
@@ -131,6 +135,23 @@ describe('MCP reminder listing pagination', () => {
     expect(requests.filter(r => r.url.searchParams.has('offset')).map(r => r.url.searchParams.get('id'))).toEqual([null, 'gt.00006', 'gt.00008'])
   })
 
+  it.each(['active', 'all'] as const)('derives %s capacity from pages after concurrent changes', async status => {
+    const rows = [makeRow(0, false), makeRow(1, true), makeRow(2, true)]
+    const { client, requests } = database(rows, 2, undefined, undefined, () => {
+      rows[0].is_done = true
+      rows.push(makeRow(3, false), makeRow(4, false), makeRow(5, false))
+    })
+    const result = await runBoardCommand(client, session, { kind: 'list', status })
+    const expected = [...rows.filter(row => !row.is_done), ...rows.filter(row => status === 'all' && row.is_done)]
+      .map(({ user_id: _owner, ...row }) => row)
+    expect(result).toEqual({ kind: 'snapshot', snapshot: {
+      reminders: expected, capacity: { used: 3, maximum: 6, remaining: 3 },
+    } })
+    const pages = requests.filter(r => r.method === 'GET' && r.url.pathname.endsWith('/reminders'))
+    expect(pages).toHaveLength(status === 'all' ? 4 : 3)
+    expect(requests.filter(r => r.method === 'HEAD')).toHaveLength(0)
+  })
+
   it('returns an empty completed list while retaining active capacity', async () => {
     const { client } = database([makeRow(0, false)], 1000)
     expect(await runBoardCommand(client, session, { kind: 'list', status: 'completed' })).toEqual({
@@ -142,7 +163,8 @@ describe('MCP reminder listing pagination', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const { client } = database([makeRow(0, false), makeRow(1, true), makeRow(2, true)], 1, failure)
-      expect(await runBoardCommand(client, session, { kind: 'list', status: 'all' })).toEqual({
+      const status = failure === 'count' || failure === 'missing-count' ? 'completed' : 'all'
+      expect(await runBoardCommand(client, session, { kind: 'list', status })).toEqual({
         kind: 'storage', message: CLIENT_STORAGE_ERROR,
       })
     } finally {
