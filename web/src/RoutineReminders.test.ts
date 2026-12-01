@@ -820,6 +820,53 @@ it.each(['save'])('keeps the draft when %s returns a database error', async (sta
 
 // Start the real subscription effect and drive recovery without row notifications.
 afterEach(() => { vi.unstubAllGlobals() })
+it('retries failed initial and subscription reads while online without changing the draft', async () => {
+  hooks.states = []
+  vi.stubGlobal('window', new EventTarget())
+  let status: ((value: string) => void) | undefined
+  const channel = {
+    on: vi.fn().mockReturnThis(),
+    subscribe: vi.fn((callback: (value: string) => void) => { status = callback; return channel }),
+  }
+  db.channel.mockReturnValue(channel)
+  db.removeChannel.mockResolvedValue(undefined)
+  let recovered = false
+  const fetch = vi.fn<(input: string | URL | Request, init?: RequestInit) => Promise<Response>>(async () =>
+    recovered ? Response.json([routine]) : Response.json({ message: 'Read failed' }, { status: 400 }))
+  const client = new PostgrestClient('https://example.test', { fetch })
+  db.from.mockImplementation(table => client.from(table))
+
+  render()
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    await vi.waitFor(() => expect(render().alert).toBe('Read failed'))
+    status?.('SUBSCRIBED')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(render().alert).toBe('Read failed')
+    expect(render().tree.filter(node => node.type === 'li')).toHaveLength(0)
+    render().change('routine-text', 'Keep my draft')
+    render().change('routine-time', '20:30')
+
+    recovered = true
+    const retry = render().button('Retry')
+    expect(retry.type).toBe('button')
+    retry.onClick()
+    await vi.waitFor(() => expect(render().alert).toBeUndefined())
+
+    const view = render()
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET', 'GET'])
+    expect(view.tree.filter(node => node.type === 'li').map(row => row.key)).toEqual([routine.id])
+    expect(view.tree.some(node => node.props.children === routine.text)).toBe(true)
+    expect(view.tree.some(node => node.props.children === 'Retry')).toBe(false)
+    expect(view.text.value).toBe('Keep my draft')
+    expect(view.tree.find(node => node.props.id === 'routine-time')?.props.value).toBe('20:30')
+  } finally {
+    if (typeof cleanup === 'function') cleanup()
+  }
+})
+
 it.each(['SUBSCRIBED', 'online'])('recovers a failed read on %s and removes recovery listeners on cleanup', async trigger => {
   const browser = new EventTarget()
   vi.stubGlobal('window', browser)
