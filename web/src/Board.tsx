@@ -783,7 +783,8 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
   const [tokens, setTokens] = useState<AgentTokenClient[]>([])
   const [name, setName] = useState('')
   const [minted, setMinted] = useState<{ id: string; value: string } | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<{ action: 'mint' } | { action: 'revoke'; id: string } | null>(null)
+  const busy = pending !== null
   const [error, setError] = useState('')
   const loadSequence = useRef(0)
   const operationInFlight = useRef(false)
@@ -814,7 +815,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
     if (!trimmed || minted !== null || operationInFlight.current) return
     operationInFlight.current = true
     ++loadSequence.current
-    setBusy(true)
+    setPending({ action: 'mint' })
     setError('')
     try {
       const { data, error: rpcError } = await supabase.rpc('mint_agent_token', { p_name: trimmed })
@@ -829,7 +830,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       setError(agentKeyErrorMessage(error))
     } finally {
       operationInFlight.current = false
-      setBusy(false)
+      setPending(null)
     }
   }
 
@@ -837,7 +838,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
     if (operationInFlight.current) return
     operationInFlight.current = true
     ++loadSequence.current
-    setBusy(true)
+    setPending({ action: 'revoke', id })
     setError('')
     try {
       const { error: rpcError } = await supabase.rpc('revoke_agent_token', { p_id: id })
@@ -851,7 +852,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       setError(agentKeyErrorMessage(error))
     } finally {
       operationInFlight.current = false
-      setBusy(false)
+      setPending(null)
     }
   }
 
@@ -893,7 +894,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
               autoComplete="off"
             />
             <Button type="submit" disabled={busy || minted !== null || !name.trim()}>
-              {busy ? 'Creating…' : 'Create key'}
+              {pending?.action === 'mint' ? 'Creating…' : 'Create key'}
             </Button>
           </form>
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
@@ -917,7 +918,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
                     {token.last_used_at && <span className="text-xs">Last used {new Date(token.last_used_at).toLocaleString()}</span>}
                   </div>
                   <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" type="button" disabled={busy} onClick={() => void revoke(token.id)}>
-                    Revoke
+                    {pending?.action === 'revoke' && pending.id === token.id ? 'Revoking…' : 'Revoke'}
                   </Button>
                 </li>
               ))}
