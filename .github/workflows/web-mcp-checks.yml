@@ -77,7 +77,13 @@ jobs:
           type initdb postgres
           python3 -B -m unittest discover -s scripts/tests -v
       - run: python3 scripts/check_migration_versions.py
-      - run: bash -n scripts/check-ios-toolchain.sh scripts/ios-release-build.sh scripts/ios-simulator-unit-tests.sh
+      - name: Check release script syntax
+        run: |
+          status=0
+          for script in scripts/check-ios-toolchain.sh scripts/ios-release-build.sh scripts/ios-simulator-unit-tests.sh; do
+            bash -n "$script" || status=1
+          done
+          exit "$status"
 
   routines:
     name: Routine database and push tests
