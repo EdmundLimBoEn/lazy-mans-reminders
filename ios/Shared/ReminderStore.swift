@@ -46,6 +46,13 @@ actor ReminderStore {
     private var refreshSequence = 0
     private var acceptedRefreshSequence = 0
     private var inFlightRefresh: Task<SharedSession?, Never>?
+    private struct MaintenanceAttempt {
+        let id = UUID()
+        let userID: UUID?
+        let identityRevision: String?
+        var finishedAt: ContinuousClock.Instant?
+    }
+    private var maintenanceAttempt: MaintenanceAttempt?
     private let requestData: (URLRequest) async throws -> (Data, URLResponse)
 
     init(
@@ -228,10 +235,8 @@ actor ReminderStore {
 
         try requireCurrentIdentity(session, revision: identityRevision)
 
-        // Best-effort: drop this user's done reminders older than 3 days (DB trigger sets completed_at).
         if performMaintenance {
-            await deleteOldCompletedReminders(accessToken: session.accessToken)
-            try requireCurrentIdentity(session, revision: identityRevision)
+            scheduleMaintenance(session, revision: identityRevision)
         }
 
         var components = URLComponents(
@@ -377,10 +382,30 @@ actor ReminderStore {
         return UUID(uuidString: value)
     }
 
+    private func scheduleMaintenance(_ session: SharedSession, revision: String?) {
+        if let attempt = maintenanceAttempt,
+           attempt.userID == session.userID, attempt.identityRevision == revision {
+            // The database already runs retention hourly; throttle even failed attempts.
+            guard let finishedAt = attempt.finishedAt,
+                  finishedAt.duration(to: .now) >= .seconds(3600) else { return }
+        }
+        let attempt = MaintenanceAttempt(userID: session.userID, identityRevision: revision)
+        maintenanceAttempt = attempt
+        Task {
+            if (try? requireCurrentIdentity(session, revision: revision)) != nil {
+                await deleteOldCompletedReminders(accessToken: session.accessToken)
+            }
+            // A previous account's completion must not clear a newer account's attempt.
+            if maintenanceAttempt?.id == attempt.id {
+                maintenanceAttempt?.finishedAt = .now
+            }
+        }
+    }
+
     /// Invokes `delete_old_completed_reminders` RPC. Failures are ignored so refresh still works.
     private func deleteOldCompletedReminders(accessToken: String) async {
         var request = URLRequest(
-            url: supabaseURL.appending(path: "rest/v1/rpc/delete_old_completed_reminders")
+            url: supabaseURL.appending(path: "rest/v1/rpc/delete_old_completed_reminders"), timeoutInterval: 15
         )
         request.httpMethod = "POST"
         request.setValue("ios", forHTTPHeaderField: "x-notepad-client")
