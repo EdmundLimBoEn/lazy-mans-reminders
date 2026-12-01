@@ -9,6 +9,7 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
   const [listError, setListError] = useState('')
   const [revokeError, setRevokeError] = useState<{ grantId: string; message: string } | null>(null)
   const readGeneration = useRef(0)
+  const latestGrants = useRef<GrantView[] | null>(null)
 
   const load = useCallback(async () => {
     const generation = ++readGeneration.current
@@ -25,6 +26,7 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
         return
       }
       setListError('')
+      latestGrants.current = parsed
       setGrants(parsed)
       setRevokeError(previous => previous && parsed.some(grant => grant.id === previous.grantId) ? previous : null)
     } catch {
@@ -47,6 +49,11 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
     if (busy) return
     setBusy(true)
     setRevokeError(null)
+    const reportFailure = (message: string) => {
+      if (latestGrants.current?.some(grant => grant.id === id)) {
+        setRevokeError({ grantId: id, message })
+      }
+    }
     try {
       const response = await fetch(`${MCP_ORIGIN}/grants/revoke`, {
         method: 'POST',
@@ -57,14 +64,14 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
         body: JSON.stringify({ grantId: id }),
       })
       if (!response.ok) {
-        setRevokeError({ grantId: id, message: 'Could not revoke that agent.' })
+        reportFailure('Could not revoke that agent.')
         return
       }
       ++readGeneration.current
       setGrants(previous => previous?.filter(grant => grant.id !== id) ?? null)
       await currentLoad.current()
     } catch {
-      setRevokeError({ grantId: id, message: 'Could not reach the agent connector.' })
+      reportFailure('Could not reach the agent connector.')
     } finally {
       setBusy(false)
     }

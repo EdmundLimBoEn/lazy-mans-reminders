@@ -276,3 +276,24 @@ it.each([
       .toBe(grants.some(grant => grant.id === agent.id) ? 'Could not reach the agent connector.' : undefined)
   })
 })
+
+it.each(['http error', 'rejection'])('suppresses a late revoke %s after refresh confirms the grant is gone', async outcome => {
+  const revoke = deferred<Response>()
+  const other = { id: 'grant-456', clientName: 'Other agent' }
+  fetchMock.mockReturnValueOnce(revoke.promise)
+  render().find(node => node.props.onClick)!.props.onClick!()
+
+  fetchMock.mockResolvedValueOnce(response([other]))
+  render('refreshed-token')
+  hooks.effect!()
+  await vi.waitFor(() => expect(names()).toEqual(['Other agent']))
+  expect(render().find(node => node.props.onClick)!.props.disabled).toBe(true)
+
+  if (outcome === 'http error') revoke.resolve(new Response(null, { status: 503 }))
+  else revoke.reject(new Error('Offline'))
+
+  await vi.waitFor(() => expect(render().find(node => node.props.onClick)!.props.disabled).toBe(false))
+  expect(names()).toEqual(['Other agent'])
+  expect(error()).toBeUndefined()
+  expect(fetchMock).toHaveBeenCalledTimes(3)
+})
