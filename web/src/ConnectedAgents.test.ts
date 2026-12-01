@@ -127,6 +127,30 @@ it('reloads with the refreshed token when revocation finishes after token rotati
   expect(view.some(node => node.type === 'strong' || node.props.role === 'alert')).toBe(false)
 })
 
+it('keeps a newer token-refresh read when the revoke follow-up read rejects', async () => {
+  const followUp = deferred<Response>()
+  const fresh = deferred<Response>()
+  const newlyConnected = { id: 'grant-456', clientName: 'New agent' }
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+  fetchMock.mockReturnValueOnce(followUp.promise)
+  render().find(node => node.props.onClick)!.props.onClick!()
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+
+  fetchMock.mockReturnValueOnce(fresh.promise)
+  render('refreshed-token')
+  hooks.effect!()
+  expect(fetchMock).toHaveBeenCalledTimes(4)
+
+  followUp.reject(new Error('Offline'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  fresh.resolve(response([newlyConnected]))
+  await vi.waitFor(() => {
+    const view = render('refreshed-token')
+    expect(view.filter(node => node.type === 'strong').map(node => node.props.children)).toEqual(['New agent'])
+    expect(view.find(node => node.props.role === 'alert')).toBeUndefined()
+  })
+})
+
 it('invalidates pending reads as soon as revocation begins', async () => {
   const stale = deferred<Response>()
   const revoke = deferred<Response>()
