@@ -43,6 +43,12 @@ final class AppleCredentialMonitor {
         }
 
         func reconcile(accessToken: String?) {
+            // A nil SDK session can mean protected data is still unavailable.
+            // Only explicit sign-out may clear context without a replacement token.
+            guard let accessToken else {
+                if case .pending(nil) = state { persistIfPending() }
+                return
+            }
             loadIfUnread()
             switch state {
             case .unread:
@@ -53,7 +59,7 @@ final class AppleCredentialMonitor {
             case .pending(nil):
                 break
             case .clean(let context), .pending(let context):
-                if accessToken.flatMap({ context?.provider(accessToken: $0) }) == nil {
+                if context?.provider(accessToken: accessToken) == nil {
                     state = .pending(nil)
                 }
             }
