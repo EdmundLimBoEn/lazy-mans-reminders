@@ -440,6 +440,36 @@ it('clears the draft after a successful save and refresh', async () => {
   expect(render().submit.children).toBe('Add routine')
 })
 
+it.each(['Pause', 'Resume'] as const)('reflects acknowledged %s even when the follow-up read fails', async action => {
+  const enabled = action === 'Pause'
+  mockRead(Promise.resolve({ data: [{ ...routine, enabled }], error: null }))
+  await hooks.load!()
+
+  const updated = { id: routine.id, enabled: !enabled, next_run_at: '2026-12-07T11:00:00Z' }
+  const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
+    init?.method === 'PATCH'
+      ? Response.json(updated)
+      : Response.json({ message: 'Routine read failed' }, { status: 400 }))
+  const client = new PostgrestClient('https://example.test', { fetch })
+  db.from.mockImplementation(table => client.from(table))
+  render().button(action).onClick()
+  await vi.waitFor(() => expect(render().submit.disabled).toBe(false))
+
+  const view = render()
+  expect(view.alert).toBe('Routine read failed')
+  expect(view.button(enabled ? 'Resume' : 'Pause').disabled).toBe(false)
+  expect(view.tree.some(node => node.props.children === action && node.props.onClick)).toBe(false)
+  const row = view.tree.find(node => node.type === 'li')!
+  const paragraphs = nodes(row).filter(node => node.type === 'p').map(node => node.props.children)
+  expect(paragraphs).toContain(routine.text)
+  expect(paragraphs).toContain(enabled ? 'Paused' : `Next: ${new Date(updated.next_run_at).toLocaleString(undefined, { timeZone: routine.timezone })} · ${routine.timezone}`)
+  expect(paragraphs.some(text => enabled ? String(text).startsWith('Next:') : text === 'Paused')).toBe(false)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  const [url, init] = fetch.mock.calls[0]
+  expect(new URL(String(url)).searchParams.get('select')).toBe('id,enabled,next_run_at')
+  expect(JSON.parse(String(init?.body))).toEqual({ enabled: !enabled })
+})
+
 it.each(['Pause', 'Resume'])('preserves the edit draft through %s and saves it to the same routine', async action => {
   const enabled = action === 'Pause'
   mockRead(Promise.resolve({ data: [{ ...routine, enabled }], error: null }))
@@ -448,7 +478,7 @@ it.each(['Pause', 'Resume'])('preserves the edit draft through %s and saves it t
 
   const filter = { eq: vi.fn() }
   const update = vi.fn(() => filter)
-  filter.eq.mockReturnValueOnce(filter).mockResolvedValueOnce({ error: null })
+  filter.eq.mockReturnValueOnce(filter).mockReturnValueOnce(mutationResult({ data: { ...routine, enabled: !enabled }, error: null }))
   db.from.mockReturnValueOnce({ update })
   mockRead(Promise.resolve({ data: [{ ...routine, enabled: !enabled }], error: null }))
   render().button(action).onClick()
@@ -739,7 +769,7 @@ it.each(['create', 'update', 'pause', 'resume', 'delete'])(
     mockRead(stale.promise)
     const loading = hooks.load!()
     const query = { eq: vi.fn() }
-    query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult({ error: null }))
+    query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult({ data: { ...routine, enabled: operation !== 'pause' }, error: null }))
     if (operation === 'create') db.rpc.mockResolvedValueOnce({ error: null })
     else db.from.mockReturnValueOnce({ update: () => query, delete: () => query })
     const saved = operation === 'delete' ? [] : [{ ...routine, text: 'Saved routine', enabled: operation !== 'pause' }]
@@ -823,7 +853,7 @@ it.each(['create', 'update', 'pause', 'resume', 'delete'].flatMap(operation =>
       await hooks.load!()
     }
     const query = { eq: vi.fn() }
-    query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult({ error: null }))
+    query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult({ data: { ...routine, enabled: operation !== 'pause' }, error: null }))
     if (operation === 'create') db.rpc.mockResolvedValueOnce({ error: null })
     else db.from.mockReturnValueOnce({ update: () => query, delete: () => query })
     const reconciliation = deferred<ReadResult>()

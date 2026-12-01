@@ -177,16 +177,20 @@ export function RoutineReminders({ userId }: { userId: string }) {
       const query = supabase.from('routine_reminders')
       let result
       try {
-        result = await (remove ? query.delete() : query.update({ enabled: !routine.enabled }))
-          .eq('id', routine.id).eq('user_id', userId)
+        result = remove
+          ? await query.delete().eq('id', routine.id).eq('user_id', userId)
+          : await query.update({ enabled: !routine.enabled }).eq('id', routine.id).eq('user_id', userId)
+            .select('id,enabled,next_run_at').single()
       } finally {
         // Invalidate reads started during the write, before reconciliation begins.
         readGeneration.current += 1
       }
-      const { error } = result
+      const { data, error } = result
       if (error) setMutationError(error.message)
       else {
         if (remove) setRoutines(current => current.filter(row => row.id !== routine.id))
+        else if (data) setRoutines(current => current.map(row => row.id === data.id
+          ? { ...row, enabled: data.enabled, next_run_at: data.next_run_at } : row))
         if (remove && editingId === routine.id) {
           if (draftRevision.current === submittedRevision) reset()
           else setEditingId(null)
