@@ -12,7 +12,7 @@ vi.mock('react', async original => ({
   useState: (initial: unknown) => {
     const index = hooks.cursor++
     if (!(index in hooks.states)) hooks.states[index] = initial
-    return [hooks.states[index], (value: unknown) => { hooks.states[index] = value }]
+    return [hooks.states[index], (value: unknown) => { hooks.states[index] = typeof value === 'function' ? value(hooks.states[index]) : value }]
   },
   useRef: (current: unknown) => {
     const index = hooks.cursor++
@@ -155,4 +155,21 @@ it('keeps the latest token-refresh result when reads finish out of order', async
   stale.resolve(response([agent]))
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(names()).toEqual([])
+})
+
+it.each([204, 503])('reconciles the displayed agents after revoke returns %i', async status => {
+  const other = { id: 'grant-456', clientName: 'Other agent' }
+  fetchMock.mockResolvedValueOnce(response([agent, other]))
+  render()
+  hooks.effect!()
+  await vi.waitFor(() => expect(names()).toEqual(['Test agent', 'Other agent']))
+
+  fetchMock.mockResolvedValueOnce(new Response(null, { status }))
+  if (status === 204) fetchMock.mockResolvedValueOnce(response([], 503))
+  render().find(node => node.props.onClick)!.props.onClick!()
+
+  await vi.waitFor(() => expect(error()).toBe(status === 204
+    ? 'Could not load connected agents.' : 'Could not revoke that agent.'))
+  expect(names()).toEqual(status === 204 ? ['Other agent'] : ['Test agent', 'Other agent'])
+  expect(fetchMock).toHaveBeenCalledTimes(status === 204 ? 4 : 3)
 })

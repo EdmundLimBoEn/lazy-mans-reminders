@@ -60,6 +60,7 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
         setError('Could not revoke that agent.')
         return
       }
+      setGrants(previous => previous?.filter(grant => grant.id !== id) ?? null)
       await currentLoad.current()
     } catch {
       ++readGeneration.current
