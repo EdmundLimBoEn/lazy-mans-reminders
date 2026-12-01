@@ -791,9 +791,11 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
   const [error, setError] = useState('')
   const loadSequence = useRef(0)
   const operationInFlight = useRef(false)
+  const pendingRead = useRef<number | null>(null)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (preserveError = false) => {
     const sequence = ++loadSequence.current
+    pendingRead.current = sequence
     try {
       const { data, error: fetchError } = await supabase
         .from('agent_token_clients')
@@ -802,10 +804,13 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
         .is('revoked_at', null)
         .order('created_at', { ascending: false })
       if (sequence !== loadSequence.current) return
-      if (fetchError) setError(fetchError.message)
-      else setTokens(data ?? [])
+      if (fetchError) {
+        if (!preserveError) setError(fetchError.message)
+      } else setTokens(data ?? [])
     } catch (error) {
-      if (sequence === loadSequence.current) setError(agentKeyErrorMessage(error))
+      if (sequence === loadSequence.current && !preserveError) setError(agentKeyErrorMessage(error))
+    } finally {
+      if (pendingRead.current === sequence) pendingRead.current = null
     }
   }, [userId])
 
@@ -817,6 +822,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
     const trimmed = submittedName.trim()
     if (!trimmed || minted !== null || operationInFlight.current) return
     operationInFlight.current = true
+    const supersededRead = pendingRead.current === loadSequence.current
     ++loadSequence.current
     setPending({ action: 'mint' })
     setError('')
@@ -824,6 +830,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       const { data, error: rpcError } = await supabase.rpc('mint_agent_token', { p_name: trimmed })
       if (rpcError || typeof data !== 'string') {
         setError(rpcError?.message ?? 'Could not create key')
+        if (supersededRead) await load(true)
         return
       }
       setName(current => current === submittedName ? '' : current)
@@ -831,6 +838,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       await load()
     } catch (error) {
       setError(agentKeyErrorMessage(error))
+      if (supersededRead) await load(true)
     } finally {
       operationInFlight.current = false
       setPending(null)
