@@ -5,6 +5,8 @@ import { Label } from '@/components/ui/label'
 import { supabase } from './supabase'
 import { localDate, routineSummary, weeklyStartDate, WEEKDAYS, type Routine } from './lib/routines'
 
+type EditValues = Pick<Routine, 'text' | 'interval_days' | 'start_date' | 'local_time' | 'timezone'>
+
 const routineColumns = 'id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at'
 
 function formatNextRun(routine: Routine) {
@@ -32,6 +34,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   const [retainWeeklyStart, setRetainWeeklyStart] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const reminderInputRef = useRef<HTMLInputElement>(null)
+  const editStart = useRef<EditValues | null>(null)
   const draftRevision = useRef(0)
   const createId = useRef<string | null>(null)
   const readGeneration = useRef(0)
@@ -116,6 +119,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   }, [load, userId])
 
   function reset() {
+    editStart.current = null
     createId.current = null
     setText('')
     setEditingId(null)
@@ -129,22 +133,36 @@ export function RoutineReminders({ userId }: { userId: string }) {
       setMutationError('Enter a valid timezone, such as Asia/Singapore.')
       return
     }
-    // Reads started before this write must not restore an older snapshot.
-    readGeneration.current += 1
     setBusy(true)
     setMutationError('')
     const submittedRevision = draftRevision.current
     try {
-      const values = {
-        text: text.trim(), interval_days: cadence === 'weekly' ? 7 : Number(days),
+      const schedule = {
+        interval_days: cadence === 'weekly' ? 7 : Number(days),
         // A draft may still retain its first firing after the original routine is deleted.
         start_date: cadence === 'weekly' && !retainWeeklyStart ? weeklyStartDate(weekday, timezone) : startDate,
         local_time: time, timezone,
       }
+      const values = { text: text.trim(), ...schedule }
+      const patch: Partial<EditValues> = {}
+      if (editingId) {
+        const original = editStart.current!
+        if (values.text !== original.text) patch.text = values.text
+        if (schedule.interval_days !== original.interval_days || schedule.start_date !== original.start_date ||
+            schedule.local_time !== original.local_time || schedule.timezone !== original.timezone) {
+          Object.assign(patch, schedule)
+        }
+        if (Object.keys(patch).length === 0) {
+          reset()
+          return
+        }
+      }
+      // Reads started before this write must not restore an older snapshot.
+      readGeneration.current += 1
       let result
       try {
         if (editingId) {
-          result = await supabase.from('routine_reminders').update(values).eq('id', editingId).eq('user_id', userId).select(routineColumns).single()
+          result = await supabase.from('routine_reminders').update(patch).eq('id', editingId).eq('user_id', userId).select(routineColumns).single()
         } else {
           createId.current ??= crypto.randomUUID()
           result = await supabase.rpc('create_routine_reminder', {
@@ -159,6 +177,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       const { data, error } = result
       if (error) setMutationError(error.message)
       else {
+        if (editingId) editStart.current = values
         if (editingId && data) setRoutines(current => current.map(row => row.id === data.id ? data : row))
         if (draftRevision.current === submittedRevision) reset()
         await load('Could not save routine')
@@ -208,6 +227,10 @@ export function RoutineReminders({ userId }: { userId: string }) {
   }
 
   function edit(routine: Routine) {
+    editStart.current = {
+      text: routine.text.trim(), interval_days: routine.interval_days, start_date: routine.start_date,
+      local_time: routine.local_time.slice(0, 5), timezone: routine.timezone,
+    }
     createId.current = null
     setEditingId(routine.id)
     setRetainWeeklyStart(true)
