@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  nextSortOrder,
   sortReminders,
   isAtCapacity,
   isStaleCompletedReminder,
@@ -36,20 +35,6 @@ describe('sortReminders', () => {
       reminder({ id: 'c', sort_order: 1, created_at: '2026-01-01T00:00:00Z' }),
     ])
     expect(sorted.map((item) => item.id)).toEqual(['c', 'a', 'b'])
-  })
-})
-
-describe('nextSortOrder', () => {
-  it('returns 0 for an empty list', () => {
-    expect(nextSortOrder([])).toBe(0)
-  })
-
-  it('returns max + 1', () => {
-    expect(nextSortOrder([
-      reminder({ id: 'a', sort_order: 0 }),
-      reminder({ id: 'b', sort_order: 4 }),
-      reminder({ id: 'c', sort_order: 2 }),
-    ])).toBe(5)
   })
 })
 

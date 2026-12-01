@@ -14,7 +14,7 @@ import { Label } from '@/components/ui/label'
 import { SiteHeader } from '@/components/SiteHeader'
 import { cn } from '@/lib/utils'
 import { accountExportFilename, buildAccountExport, serializeAccountExport, type AccountExportAgentKey, type AccountExportReminder } from './lib/accountExport'
-import { reminderErrorMessage, nextSortOrder, sortReminders, isAtCapacity, effectiveMaximum, POST_IT_HINT, DEFAULT_LOCK_SCREEN_MAX_LINES } from './lib/reminders'
+import { reminderErrorMessage, sortReminders, isAtCapacity, effectiveMaximum, POST_IT_HINT, DEFAULT_LOCK_SCREEN_MAX_LINES } from './lib/reminders'
 import { ConnectedAgents } from './ConnectedAgents'
 import { LegalFooterLinks } from './legalFooter'
 import { AGENT_TOKEN_PLACEHOLDER, LMR_AGENT_TOKEN_VAR, MCP_URL, claudeMcpConfig, cursorMcpConfig, grokConnectorConfig, lmrAgentTokenHeaderTemplate } from './mcp'
@@ -208,7 +208,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       try {
         const { error: insertError } = await supabase
           .from('reminders')
-          .insert({ id: draft.id, text: value, user_id: session.user.id, sort_order: nextSortOrder(reminders) })
+          .insert({ id: draft.id, text: value, user_id: session.user.id, sort_order: null })
         if (submittedDraft.current === draft) {
           if (insertError) setError(reminderErrorMessage(insertError))
           else {
