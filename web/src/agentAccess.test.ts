@@ -217,6 +217,41 @@ function createButton() {
   return render().find(node => node.props.children === 'Create key')!.props
 }
 
+it('shows the selected key revoking without labeling the create action as pending', async () => {
+  mockFrom()
+  const initial = deferred<ListResult>()
+  const otherKey = { ...key, id: 'k2', name: 'Codex' }
+  lists.push(initial)
+  render()
+  hooks.effect!()
+  initial.resolve({ data: [key, otherKey], error: null })
+  await vi.waitFor(() => expect(names()).toEqual(['Cursor', 'Codex']))
+
+  const response = deferred<{ error: null }>()
+  const refresh = deferred<ListResult>()
+  lists.push(refresh)
+  db.rpc.mockReturnValueOnce(response.promise)
+  keyHandlers()
+  const rows = () => render().filter(node => node.type === 'li')
+  nodes(rows()[1]).find(node => node.props.children === 'Revoke')!.props.onClick!()
+
+  expect(createButton().disabled).toBe(true)
+  expect(render().some(node => node.props.children === 'Creating…')).toBe(false)
+  expect(nodes(rows()[0]).find(node => node.props.children === 'Revoke')!.props.disabled).toBe(true)
+  expect(nodes(rows()[1]).find(node => node.props.children === 'Revoking…')!.props.disabled).toBe(true)
+  expect(db.rpc).toHaveBeenCalledWith('revoke_agent_token', { p_id: otherKey.id })
+
+  response.resolve({ error: null })
+  await vi.waitFor(() => expect(names()).toEqual(['Cursor']))
+  expect(createButton().disabled).toBe(true)
+  expect(render().some(node => node.props.children === 'Creating…')).toBe(false)
+  expect(nodes(rows()[0]).find(node => node.props.children === 'Revoke')!.props.disabled).toBe(true)
+
+  refresh.resolve({ data: [key], error: null })
+  await vi.waitFor(() => expect(createButton().disabled).toBe(false))
+  expect(nodes(rows()[0]).find(node => node.props.children === 'Revoke')!.props.disabled).toBe(false)
+})
+
 it('surfaces a rejected revoke and allows retry', async () => {
   mockFrom()
   const initial = deferred<ListResult>()
