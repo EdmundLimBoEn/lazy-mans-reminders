@@ -1106,3 +1106,53 @@ it.each(['create', 'update', 'pause', 'resume', 'delete'].flatMap(operation =>
     vi.useRealTimers()
   }
 })
+
+it.each(['before', 'during'] as const)('replaces a subscription read superseded %s a failed edit', async timing => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', new EventTarget())
+  let notify!: () => void
+  const channel = {
+    on: vi.fn((_event, _filter, callback: () => void) => { notify = callback; return channel }),
+    subscribe: vi.fn(() => channel),
+  }
+  db.channel.mockReturnValue(channel)
+  render()
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    const other = { ...routine, id: 'routine-2', text: 'Created in another tab' }
+    const held = deferred<ReadResult>()
+    const write = deferred<{ error: { message: string } }>()
+    const query = { eq: vi.fn() }
+    query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult(write.promise))
+    const update = vi.fn(() => query)
+    async function startRead() {
+      mockRead(held.promise)
+      notify()
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    if (timing === 'before') await startRead()
+    db.from.mockReturnValueOnce({ update })
+    const saving = render().form.onSubmit({ preventDefault() {} })
+    if (timing === 'during') await startRead()
+    const snapshot = { data: [routine, other], error: null }
+    mockRead(Promise.resolve(snapshot))
+    const callsBeforeFailure = db.from.mock.calls.length
+    write.resolve({ error: { message: 'Validation failed' } })
+    await saving
+    expect(render().alert).toBe('Validation failed')
+    held.resolve(snapshot)
+    await vi.advanceTimersByTimeAsync(100)
+    const view = render()
+    expect(view.tree.filter(node => node.type === 'li').map(row => row.key)).toEqual([routine.id, other.id])
+    expect(view.text.value).toBe('Keep my draft')
+    expect(view.submit.children).toBe('Save routine')
+    expect(view.alert).toBe('Validation failed')
+    expect(update).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(db.from).toHaveBeenCalledTimes(callsBeforeFailure + 1)
+  } finally {
+    if (typeof cleanup === 'function') cleanup()
+    vi.useRealTimers()
+  }
+})
