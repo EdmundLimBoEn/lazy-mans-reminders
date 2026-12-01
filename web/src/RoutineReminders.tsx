@@ -52,7 +52,9 @@ export function RoutineReminders({ userId }: { userId: string }) {
       if (error) setReadError(error.message)
       else {
         setReadError('')
-        setRoutines(data ?? [])
+        const refreshed = data ?? []
+        setRoutines(refreshed)
+        setEditingId(id => id && refreshed.some(routine => routine.id === id) ? id : null)
       }
     } catch (error) {
       if (generation === readGeneration.current) {
