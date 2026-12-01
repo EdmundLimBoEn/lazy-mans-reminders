@@ -185,6 +185,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       const { error } = result
       if (error) setMutationError(error.message)
       else {
+        if (remove) setRoutines(current => current.filter(row => row.id !== routine.id))
         if (remove && editingId === routine.id) {
           if (draftRevision.current === submittedRevision) reset()
           else setEditingId(null)
