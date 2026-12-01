@@ -4,7 +4,7 @@ import Supabase
 
 @MainActor
 final class AppleCredentialMonitor {
-    struct LoginContext {
+    struct LoginContext: Codable {
         let sessionID: UUID
         let provider: String
 
@@ -16,6 +16,46 @@ final class AppleCredentialMonitor {
 
         func provider(accessToken: String) -> String? {
             AppleCredentialMonitor.sessionID(accessToken: accessToken) == sessionID ? provider : nil
+        }
+    }
+
+    final class LoginContextStore {
+        private let storage: any AuthLocalStorage
+        private let key: String
+        private var context: LoginContext?
+
+        init(storage: any AuthLocalStorage = DeviceOnlyAuthStorage(),
+             key: String = "lmr-interactive-login-context") {
+            self.storage = storage
+            self.key = key
+            if let data = try? storage.retrieve(key: key) {
+                context = try? JSONDecoder().decode(LoginContext.self, from: data)
+            }
+        }
+
+        func record(accessToken: String, provider: String) {
+            clear()
+            guard let next = LoginContext(accessToken: accessToken, provider: provider) else { return }
+            context = next
+            if let data = try? JSONEncoder().encode(next) {
+                try? storage.store(key: key, value: data)
+            }
+        }
+
+        func reconcile(accessToken: String?) {
+            guard let accessToken, provider(accessToken: accessToken) != nil else {
+                clear()
+                return
+            }
+        }
+
+        func provider(accessToken: String) -> String? {
+            context?.provider(accessToken: accessToken)
+        }
+
+        private func clear() {
+            context = nil
+            try? storage.remove(key: key)
         }
     }
 
