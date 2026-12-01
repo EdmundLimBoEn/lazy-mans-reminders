@@ -461,25 +461,25 @@ async function syncLiveActivity(input: {
 async function loadDevicesForUser(
   supabase: ServiceClient,
   userId: string,
-): Promise<DeviceRow[] | { error: unknown }> {
+): Promise<DeviceRow[] | { errorCode: string }> {
   const { data, error } = await supabase
     .from("device_tokens")
     .select(DEVICE_SELECT)
     .eq("user_id", userId);
-  if (error) return { error };
+  if (error) return { errorCode: postgrestErrorCodeForLog(error.code) };
   return (data ?? []) as DeviceRow[];
 }
 
 async function loadDevicesForRefresh(
   supabase: ServiceClient,
-): Promise<DeviceRow[] | { error: unknown }> {
+): Promise<DeviceRow[] | { errorCode: string }> {
   const { data, error } = await supabase
     .from("device_tokens")
     .select(DEVICE_SELECT)
     .or(
       "push_to_start_token.not.is.null,activity_push_token.not.is.null,retiring_activity_push_token.not.is.null",
     );
-  if (error) return { error };
+  if (error) return { errorCode: postgrestErrorCodeForLog(error.code) };
   return (data ?? []) as DeviceRow[];
 }
 
@@ -628,8 +628,8 @@ Deno.serve(async (request) => {
 
   if (check.kind === "refresh") {
     const devices = await loadDevicesForRefresh(supabase);
-    if ("error" in devices) {
-      console.error("Could not load device tokens", devices.error);
+    if ("errorCode" in devices) {
+      console.error("Could not load device tokens", devices.errorCode);
       return new Response("Could not load device tokens", { status: 500 });
     }
     const byUser = new Map<string, DeviceRow[]>();
@@ -660,8 +660,8 @@ Deno.serve(async (request) => {
   }
 
   const devices = await loadDevicesForUser(supabase, check.userId);
-  if ("error" in devices) {
-    console.error("Could not load device tokens", devices.error);
+  if ("errorCode" in devices) {
+    console.error("Could not load device tokens", devices.errorCode);
     return new Response("Could not load device tokens", { status: 500 });
   }
   if (!devices.length) {
