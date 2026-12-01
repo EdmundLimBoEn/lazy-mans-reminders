@@ -247,12 +247,15 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     submittedDraft.current = draft
     try {
       try {
-        const { error: insertError } = await supabase
+        const { data: inserted, error: insertError } = await supabase
           .from('reminders')
           .insert({ id: draft.id, text: value, user_id: session.user.id, sort_order: null })
+          .select('id, user_id, text, sort_order, is_done, created_at')
+          .single()
         if (submittedDraft.current === draft) {
           if (insertError) setError(reminderErrorMessage(insertError), draft.id)
           else {
+            setReminders(items => [...items.filter(item => item.id !== inserted.id), inserted])
             submittedDraft.current = null
             setText('')
           }
