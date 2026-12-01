@@ -338,3 +338,27 @@ it.each([false, true])('ignores an initial list failure during mint (refresh fai
   expect(names()).toEqual(refreshFails ? [] : ['Cursor'])
   expect(alert()).toBe(refreshFails ? 'refresh failed' : undefined)
 })
+
+
+it.each([true, false])('dismisses the copy panel only for the revoked minted key (same key: %s)', async sameKey => {
+  mockFrom()
+  const otherKey = { ...key, id: 'k2', name: 'Codex' }
+  const mintedValue = `lmr_${key.id}_placeholder`
+  const mintedList = deferred<ListResult>()
+  lists.push(mintedList)
+  db.rpc.mockResolvedValueOnce({ data: mintedValue, error: null })
+  const pending = keyHandlers().mint()
+  mintedList.resolve({ data: [key, otherKey], error: null })
+  await pending
+  expect(render().find(node => node.props['aria-label'] === 'New agent token')?.props.value).toBe(mintedValue)
+
+  const refresh = deferred<ListResult>()
+  lists.push(refresh)
+  db.rpc.mockResolvedValueOnce({ error: null })
+  render().filter(node => node.props.children === 'Revoke')[sameKey ? 0 : 1].props.onClick!()
+  await vi.waitFor(() => expect(names()).toEqual([sameKey ? 'Codex' : 'Cursor']))
+  expect(render().some(node => node.props.role === 'status')).toBe(!sameKey)
+  refresh.reject(new Error('refresh failed'))
+  await vi.waitFor(() => expect(alert()).toBe('refresh failed'))
+  expect(render().find(node => node.props['aria-label'] === 'New agent token')?.props.value).toBe(sameKey ? undefined : mintedValue)
+})

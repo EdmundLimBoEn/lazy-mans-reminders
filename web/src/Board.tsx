@@ -782,7 +782,7 @@ function agentKeyErrorMessage(error: unknown): string {
 export function AgentAccess({ userId, accessToken }: { userId: string; accessToken: string }) {
   const [tokens, setTokens] = useState<AgentTokenClient[]>([])
   const [name, setName] = useState('')
-  const [minted, setMinted] = useState<string | null>(null)
+  const [minted, setMinted] = useState<{ id: string; value: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const loadSequence = useRef(0)
@@ -823,7 +823,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
         return
       }
       setName(current => current === submittedName ? '' : current)
-      setMinted(data)
+      setMinted({ id: data.split('_')[1], value: data })
       await load()
     } catch (error) {
       setError(agentKeyErrorMessage(error))
@@ -844,6 +844,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       if (rpcError) setError(rpcError.message)
       else {
         setTokens(current => current.filter(token => token.id !== id))
+        setMinted(current => current?.id === id ? null : current)
         await load()
       }
     } catch (error) {
@@ -901,7 +902,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
               <KeyRound aria-hidden="true" />
               <AlertDescription className="w-full gap-2 text-foreground">
                 <p>Copy this now. It will not be shown again.</p>
-                <Input readOnly className="font-mono text-xs" value={minted} onFocus={(event) => event.currentTarget.select()} aria-label="New agent token" />
+                <Input readOnly className="font-mono text-xs" value={minted.value} onFocus={(event) => event.currentTarget.select()} aria-label="New agent token" />
                 <Button variant="outline" size="sm" type="button" onClick={() => setMinted(null)}>I saved it</Button>
               </AlertDescription>
             </Alert>
