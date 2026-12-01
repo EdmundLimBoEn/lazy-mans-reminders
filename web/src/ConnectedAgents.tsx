@@ -7,7 +7,7 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
   const [grants, setGrants] = useState<GrantView[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [listError, setListError] = useState('')
-  const [revokeError, setRevokeError] = useState('')
+  const [revokeError, setRevokeError] = useState<{ grantId: string; message: string } | null>(null)
   const readGeneration = useRef(0)
 
   const load = useCallback(async () => {
@@ -26,6 +26,7 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
       }
       setListError('')
       setGrants(parsed)
+      setRevokeError(previous => previous && parsed.some(grant => grant.id === previous.grantId) ? previous : null)
     } catch {
       if (generation === readGeneration.current) setListError('Could not load connected agents.')
     }
@@ -45,7 +46,7 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
   async function revoke(id: string) {
     if (busy) return
     setBusy(true)
-    setRevokeError('')
+    setRevokeError(null)
     try {
       const response = await fetch(`${MCP_ORIGIN}/grants/revoke`, {
         method: 'POST',
@@ -56,14 +57,14 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
         body: JSON.stringify({ grantId: id }),
       })
       if (!response.ok) {
-        setRevokeError('Could not revoke that agent.')
+        setRevokeError({ grantId: id, message: 'Could not revoke that agent.' })
         return
       }
       ++readGeneration.current
       setGrants(previous => previous?.filter(grant => grant.id !== id) ?? null)
       await currentLoad.current()
     } catch {
-      setRevokeError('Could not reach the agent connector.')
+      setRevokeError({ grantId: id, message: 'Could not reach the agent connector.' })
     } finally {
       setBusy(false)
     }
@@ -76,7 +77,7 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
         <p className="text-sm text-muted-foreground">These finished Allow. Revoke ends that agent’s access to your board.</p>
       </div>
       {listError && <p className="text-sm text-destructive" role="alert">{listError}</p>}
-      {revokeError && <p className="text-sm text-destructive" role="alert">{revokeError}</p>}
+      {revokeError && <p className="text-sm text-destructive" role="alert">{revokeError.message}</p>}
       {grants === null ? null : grants.length === 0 ? (
         <p className="connected-empty rounded-lg border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">No connected agents.</p>
       ) : (
