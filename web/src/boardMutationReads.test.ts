@@ -9,7 +9,7 @@ import { Alert } from './components/ui/alert'
 
 // Run the real Board handlers with retained hooks and controllable database reads.
 const hooks = vi.hoisted(() => ({ effects: [] as (() => void | (() => void))[], states: [] as unknown[], cursor: 0, load: undefined as undefined | (() => Promise<void>) }))
-const db = vi.hoisted(() => ({ auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }) }, from: vi.fn(), rpc: vi.fn(), update: vi.fn(), delete: vi.fn(), insert: vi.fn(), channel: vi.fn(), removeChannel: vi.fn() }))
+const db = vi.hoisted(() => ({ auth: { signOut: vi.fn(), onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }) }, from: vi.fn(), rpc: vi.fn(), update: vi.fn(), delete: vi.fn(), insert: vi.fn(), channel: vi.fn(), removeChannel: vi.fn() }))
 vi.mock('./supabase', () => ({ supabase: db }))
 vi.mock('@dnd-kit/core', async (original) => ({
   ...await original<typeof import('@dnd-kit/core')>(),
@@ -934,4 +934,18 @@ it('keeps a draft and its ID when the insert promise rejects outright', async ()
   await submit()
   expect(attempts[1].id).toBe(attempts[0].id)
   expect(control('New reminder').value).toBe('')
+})
+
+it('reports a rejected sign-out and allows a successful retry', async () => {
+  db.auth.signOut.mockRejectedValueOnce(new Error('storage unavailable'))
+    .mockResolvedValueOnce({ error: null })
+  control('Sign out').onClick!()
+  await vi.waitFor(() => {
+    const alert = render().find(node => node.type === Alert)
+    expect(alert?.props.variant).toBe('destructive')
+    expect(nodes(alert).some(node => node.props.children === 'storage unavailable')).toBe(true)
+  })
+  control('Sign out').onClick!()
+  await vi.waitFor(() => expect(db.auth.signOut).toHaveBeenCalledTimes(2))
+  expect(render().some(node => node.type === Alert)).toBe(false)
 })
