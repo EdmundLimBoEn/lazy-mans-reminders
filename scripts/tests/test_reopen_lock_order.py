@@ -1,17 +1,42 @@
 """Run with PostgreSQL's bin directory on PATH; creates a disposable local cluster."""
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 OWNER = '00000000-0000-0000-0000-000000000001'
 OTHER = '00000000-0000-0000-0000-000000000002'
 REMINDER = '00000000-0000-0000-0000-000000000011'
 ROUTINE = '00000000-0000-0000-0000-000000000021'
+LOCK_MARKER_TIMEOUT = 5
+
+
+def wait_for_lock_marker(process, handshake):
+    deadline = time.monotonic() + LOCK_MARKER_TIMEOUT
+    fd = process.stdout.fileno()
+    line = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise AssertionError(f'{handshake} timed out waiting for LOCKED')
+        # Avoid buffered readline: readiness does not guarantee a complete line,
+        # and reading ahead could consume output needed by communicate().
+        byte = os.read(fd, 1)
+        if not byte:
+            raise AssertionError(f'{handshake} stdout closed before LOCKED')
+        if byte == b'\n':
+            if line.strip() == b'LOCKED':
+                return
+            line.clear()
+        else:
+            line.extend(byte)
 
 
 class ReopenLockOrderTests(unittest.TestCase):
@@ -101,8 +126,7 @@ class ReopenLockOrderTests(unittest.TestCase):
         try:
             scheduler.stdin.write(f"begin; select pg_advisory_xact_lock(hashtextextended('{OWNER}',0));\n\\echo LOCKED\n")
             scheduler.stdin.flush()
-            while scheduler.stdout.readline().strip() != 'LOCKED':
-                self.assertIsNone(scheduler.poll())
+            wait_for_lock_marker(scheduler, 'Scheduler owner lock')
             reopen = self.process()
             reopen.stdin.write(f"set application_name='reopen-regression'; set role authenticated; "
                                f"set request.jwt.claim.sub='{OWNER}'; "
@@ -170,8 +194,7 @@ class ReopenLockOrderTests(unittest.TestCase):
         try:
             gate.stdin.write("select pg_advisory_lock(71001);\n\\echo LOCKED\n")
             gate.stdin.flush()
-            while gate.stdout.readline().strip() != 'LOCKED':
-                self.assertIsNone(gate.poll())
+            wait_for_lock_marker(gate, 'Scheduler gate lock')
             scheduler.stdin.write("set application_name='scheduler-budget-regression'; "
                                   "select public.fire_due_routines();\n")
             scheduler.stdin.flush()
@@ -208,6 +231,45 @@ class ReopenLockOrderTests(unittest.TestCase):
                     process.kill()
                     process.communicate()
             self.sql('drop trigger zzz_pause_scheduler_test on routine_reminders; drop function public.pause_scheduler_test()')
+
+
+class LockHandshakeTests(unittest.TestCase):
+    def test_stalled_handshakes_fail_and_reap_children(self):
+        for method, handshake in (
+            ('test_concurrent_scheduler_and_reopen', 'Scheduler owner lock'),
+            ('test_scheduler_skips_concurrent_completion_and_retries', 'Scheduler gate lock'),
+        ):
+            for output in ('', 'partial line'):
+                with self.subTest(method=method, output=output):
+                    processes = []
+
+                    def process():
+                        child = subprocess.Popen(
+                            [sys.executable, '-c',
+                             f'import time; print({output!r}, end="", flush=True); time.sleep(2)'],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+                        processes.append(child)
+                        return child
+
+                    case = ReopenLockOrderTests(method)
+                    started = time.monotonic()
+                    try:
+                        with patch.object(case, 'process', side_effect=process), \
+                             patch.object(case, 'sql', return_value=''), \
+                             patch(__name__ + '.LOCK_MARKER_TIMEOUT', .2):
+                            with self.assertRaisesRegex(AssertionError,
+                                                        handshake + ' timed out waiting for LOCKED'):
+                                getattr(case, method)()
+                        self.assertLess(time.monotonic() - started, 1.5)
+                        self.assertTrue(processes)
+                        self.assertTrue(all(child.returncode is not None and child.returncode < 0
+                                            for child in processes))
+                    finally:
+                        for child in processes:
+                            if child.poll() is None:
+                                child.kill()
+                            child.communicate()
 
 
 class ReopenFixtureIsolationTests(unittest.TestCase):
