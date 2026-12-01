@@ -13,7 +13,9 @@ vi.mock('react', async original => ({
   useState: (initial: unknown) => {
     const index = hooks.cursor++
     if (!(index in hooks.states)) hooks.states[index] = initial
-    return [hooks.states[index], (value: unknown) => { hooks.states[index] = value }]
+    return [hooks.states[index], (value: unknown) => {
+      hooks.states[index] = typeof value === 'function' ? value(hooks.states[index]) : value
+    }]
   },
   useRef: (current: unknown) => {
     const index = hooks.cursor++
@@ -111,6 +113,27 @@ function keyHandlers() {
   const revoke = tree.find(node => node.props.children === 'Revoke')?.props.onClick
   return { mint: () => submit({ preventDefault() {} }), revoke }
 }
+
+it('preserves the next key name while mint is pending', async () => {
+  mockFrom()
+  const response = deferred<{ data: string; error: null }>()
+  db.rpc.mockReturnValueOnce(response.promise)
+
+  render().find(node => node.props.id === 'agent-key-name')!.props.onChange!({ target: { value: 'Laptop' } })
+  const pending = render().find(node => node.props.className?.includes('agent-key-form'))!.props.onSubmit!({ preventDefault() {} })
+  expect(db.rpc).toHaveBeenCalledWith('mint_agent_token', { p_name: 'Laptop' })
+
+  const input = render().find(node => node.props.id === 'agent-key-name')!
+  expect(input.props.disabled).not.toBe(true)
+  input.props.onChange!({ target: { value: 'Desktop' } })
+  response.resolve({ data: 'placeholder', error: null })
+  await pending
+
+  const tree = render()
+  expect(tree.some(node => node.props.role === 'status')).toBe(true)
+  expect(tree.find(node => node.props['aria-label'] === 'New agent token')!.props.value).toBe('placeholder')
+  expect(tree.find(node => node.props.id === 'agent-key-name')!.props.value).toBe('Desktop')
+})
 
 it('ignores overlapping mint and revoke submissions through the list refresh', async () => {
   mockFrom()

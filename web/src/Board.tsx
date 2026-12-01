@@ -805,7 +805,8 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
 
   async function mint(event: FormEvent) {
     event.preventDefault()
-    const trimmed = name.trim()
+    const submittedName = name
+    const trimmed = submittedName.trim()
     if (!trimmed || operationInFlight.current) return
     operationInFlight.current = true
     setBusy(true)
@@ -816,7 +817,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
         setError(rpcError?.message ?? 'Could not create key')
         return
       }
-      setName('')
+      setName(current => current === submittedName ? '' : current)
       setMinted(data)
       await load()
     } catch (error) {
