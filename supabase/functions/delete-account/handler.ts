@@ -205,8 +205,10 @@ export async function handleDeleteAccount(
   }
 
   // Auth-user cascades remove app data atomically and bypass exhausted write budgets.
-  const { error: deleteError } = await deps.deleteAuthUser(user.id);
-  if (deleteError) {
+  try {
+    const { error: deleteError } = await deps.deleteAuthUser(user.id);
+    if (deleteError) throw deleteError;
+  } catch (deleteError) {
     logAuthDeleteFailure(deleteError);
     return new Response("Could not delete account", {
       status: 500,

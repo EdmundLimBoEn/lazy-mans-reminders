@@ -116,6 +116,7 @@ async function runDelete(input: {
   keys?: Response;
   grants?: { ok: false; reason: "incomplete" | "unreachable" };
   authError?: unknown;
+  authRejection?: unknown;
   throwToken?: boolean;
   hangToken?: boolean;
 }): Promise<{
@@ -203,6 +204,9 @@ async function runDelete(input: {
     },
     deleteAuthUser: (userId) => {
       assertEquals(grantCleanupCalls, 1);
+      if (input.authRejection !== undefined) {
+        return Promise.reject(input.authRejection);
+      }
       if (!input.authError) deletedUserId = userId;
       return Promise.resolve({ error: input.authError ?? null });
     },
@@ -752,6 +756,43 @@ Deno.test("auth deletion failures never report success", async () => {
   assertEquals(authFailure.response.status, 500);
   assertEquals(authFailure.deletedTables, []);
   assertEquals(authFailure.deletedUserId, null);
+});
+
+Deno.test("rejected auth deletion uses the sanitized 500 response and CORS", async () => {
+  const diagnostic = "private diagnostic";
+  const logged: unknown[][] = [];
+  const originalError = console.error;
+  try {
+    console.error = (...args: unknown[]) => logged.push(args);
+    const result = await runDelete({
+      user: googleUser,
+      authRejection: Object.assign(new Error(diagnostic), {
+        status: 500,
+        code: "unexpected_failure",
+        details: diagnostic,
+      }),
+    });
+    assertEquals(result.grantCleanupCalls, 1);
+    assertEquals(result.deletedUserId, null);
+    assertEquals(result.response.status, 500);
+    assertEquals(await result.response.text(), "Could not delete account");
+    assertEquals(
+      result.response.headers.get("Access-Control-Allow-Origin"),
+      "*",
+    );
+    assertEquals(
+      result.response.headers.get("Access-Control-Allow-Headers"),
+      "authorization, x-client-info, apikey, content-type, x-notepad-client",
+    );
+    assertEquals(result.warnings, []);
+  } finally {
+    console.error = originalError;
+  }
+  assertEquals(logged, [[
+    "Could not delete auth user",
+    500,
+    "unexpected_failure",
+  ]]);
 });
 
 Deno.test("an unresponsive Apple exchange times out without blocking deletion", async () => {
