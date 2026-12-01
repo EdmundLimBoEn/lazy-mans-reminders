@@ -50,6 +50,8 @@ export function RoutineReminders({ userId }: { userId: string }) {
   const draftRevision = useRef(0)
   const createId = useRef<string | null>(null)
   const readGeneration = useRef(0)
+  const pendingRead = useRef<number | null>(null)
+  const scheduleRefresh = useRef<(() => void) | null>(null)
   const routineRows = useMemo(() => routines.map(routine => ({
     routine,
     content: <>
@@ -61,6 +63,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
 
   const load = useCallback(async (fallbackMessage?: string) => {
     const generation = ++readGeneration.current
+    pendingRead.current = generation
     try {
       const { data, error } = await supabase.from('routine_reminders')
         .select(routineColumns)
@@ -78,6 +81,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
         setReadError(error instanceof Error ? error.message : fallbackMessage ?? String(error))
       }
     } finally {
+      if (pendingRead.current === generation) pendingRead.current = null
       if (generation === readGeneration.current) setLoading(false)
     }
   }, [userId])
@@ -114,6 +118,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       }
     }
 
+    scheduleRefresh.current = schedule
     window.addEventListener('online', refresh)
     void refresh()
     const channel = supabase.channel(`routines:${userId}`).on('postgres_changes',
@@ -123,12 +128,19 @@ export function RoutineReminders({ userId }: { userId: string }) {
       })
     return () => {
       stopped = true
+      scheduleRefresh.current = null
       readGeneration.current += 1
       window.removeEventListener('online', refresh)
       clearTimeout(timer)
       void supabase.removeChannel(channel)
     }
   }, [load, userId])
+
+  function invalidateRead() {
+    const superseded = pendingRead.current === readGeneration.current
+    readGeneration.current += 1
+    return superseded
+  }
 
   function reset() {
     editStart.current = null
@@ -148,6 +160,8 @@ export function RoutineReminders({ userId }: { userId: string }) {
     setBusy(true)
     setMutationError('')
     const submittedRevision = draftRevision.current
+    let supersededRead = false
+    let succeeded = false
     try {
       const schedule = {
         interval_days: cadence === 'weekly' ? 7 : Number(days),
@@ -172,7 +186,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
         }
       }
       // Reads started before this write must not restore an older snapshot.
-      readGeneration.current += 1
+      supersededRead = invalidateRead()
       let result
       try {
         if (editingId) {
@@ -186,11 +200,12 @@ export function RoutineReminders({ userId }: { userId: string }) {
         }
       } finally {
         // Invalidate reads started during the write, before reconciliation begins.
-        readGeneration.current += 1
+        supersededRead = invalidateRead() || supersededRead
       }
       const { data, error } = result
       if (error) setMutationError(error.message)
       else {
+        succeeded = true
         if (editingId) editStart.current = values
         // Older create RPCs return only the ID; the list read supplies the row.
         if (isRoutineRow(data)) setRoutines(current => {
@@ -205,31 +220,34 @@ export function RoutineReminders({ userId }: { userId: string }) {
     } catch (error) {
       setMutationError(error instanceof Error ? error.message : 'Could not save routine')
     } finally {
+      if (!succeeded && supersededRead) scheduleRefresh.current?.()
       setBusy(false)
     }
   }
 
   async function change(routine: Routine, remove: boolean) {
     // Reads started before this write must not restore an older snapshot.
-    readGeneration.current += 1
+    let supersededRead = invalidateRead()
+    let succeeded = false
     setBusy(true)
     setMutationError('')
     const submittedRevision = draftRevision.current
     try {
-      const query = supabase.from('routine_reminders')
       let result
       try {
+        const query = supabase.from('routine_reminders')
         result = remove
           ? await query.delete().eq('id', routine.id).eq('user_id', userId)
           : await query.update({ enabled: !routine.enabled }).eq('id', routine.id).eq('user_id', userId)
             .select('id,enabled,next_run_at').single()
       } finally {
         // Invalidate reads started during the write, before reconciliation begins.
-        readGeneration.current += 1
+        supersededRead = invalidateRead() || supersededRead
       }
       const { data, error } = result
       if (error) setMutationError(error.message)
       else {
+        succeeded = true
         if (remove) setRoutines(current => current.filter(row => row.id !== routine.id))
         else if (data) setRoutines(current => current.map(row => row.id === data.id
           ? { ...row, enabled: data.enabled, next_run_at: data.next_run_at } : row))
@@ -242,6 +260,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
     } catch (error) {
       setMutationError(error instanceof Error ? error.message : 'Could not update routine')
     } finally {
+      if (!succeeded && supersededRead) scheduleRefresh.current?.()
       setBusy(false)
     }
   }
