@@ -668,6 +668,35 @@ it.each([false, true])('clears or preserves the editor after deletion (typed dur
   expect(render().tree.some(node => node.props.children === 'No routines yet.')).toBe(true)
 })
 
+it('keeps an acknowledged deletion out of the list when reconciliation rejects', async () => {
+  const remaining = { ...routine, id: 'routine-2', text: 'Other routine' }
+  mockRead(Promise.resolve({ data: [routine, remaining], error: null }))
+  await hooks.load!()
+  const rows = () => render().tree.filter(node => node.type === 'li')
+  expect(rows().map(row => row.key)).toEqual([routine.id, remaining.id])
+
+  const deletion = deferred<{ error: null }>()
+  const query = { eq: vi.fn() }
+  query.eq.mockReturnValueOnce(query).mockReturnValueOnce(deletion.promise)
+  db.from.mockReturnValueOnce({ delete: () => query })
+  const refresh = deferred<ReadResult>()
+  mockRead(refresh.promise)
+
+  render().button('Delete routine').onClick()
+  render().change('routine-text', 'New draft')
+  deletion.resolve({ error: null })
+  await vi.waitFor(() => expect(db.from).toHaveBeenCalledTimes(4))
+  expect(rows().map(row => row.key)).toEqual([remaining.id])
+  refresh.reject(new Error('Routine read failed'))
+
+  await vi.waitFor(() => expect(render().submit.disabled).toBe(false))
+  expect(rows().map(row => row.key)).toEqual([remaining.id])
+  expect(render().tree.some(node => node.props.children === remaining.text)).toBe(true)
+  expect(render().alert).toBe('Routine read failed')
+  expect(render().text.value).toBe('New draft')
+  expect(render().submit.children).toBe('Add routine')
+})
+
 it.each(['create', 'update', 'pause', 'resume', 'delete'])(
   '%s reconciliation survives an older read completing afterward', async operation => {
     if (operation === 'create') {
