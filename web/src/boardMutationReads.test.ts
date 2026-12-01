@@ -724,7 +724,7 @@ it('drops a second add while the first insert is in flight', async () => {
   submit({ preventDefault() {} })
   submit({ preventDefault() {} })
   expect(db.insert).toHaveBeenCalledTimes(1)
-  expect(db.insert).toHaveBeenCalledWith({ text: 'New', user_id: 'user', sort_order: 1 })
+  expect(db.insert).toHaveBeenCalledWith({ id: expect.any(String), text: 'New', user_id: 'user', sort_order: 1 })
   stored = [original, { ...original, id: 'new', text: 'New', sort_order: 1 }]
   write.resolve({ error: null })
   await vi.waitFor(() => expect(displayed()).toEqual(['Original', 'New']))
@@ -763,4 +763,65 @@ it('recognizes capacity markers in server fields and preserves unrelated errors'
     expect(reminderErrorMessage({ message: 'Rejected', [field]: 'LMR_CAPACITY_REACHED' })).toBe(POST_IT_HINT)
   }
   expect(reminderErrorMessage({ message: 'Offline' })).toBe('Offline')
+})
+
+it('retries a committed add whose response and recovery read were lost without duplicating it', async () => {
+  const submissions: string[] = []
+  const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const row = JSON.parse(String(init?.body)) as Pick<Row, 'id' | 'text' | 'user_id' | 'sort_order'>
+    const id = row.id ?? crypto.randomUUID()
+    submissions.push(id)
+    if (stored.some(item => item.id === id)) {
+      return new Response(JSON.stringify({ code: '23505', message: 'duplicate key' }), { status: 409 })
+    }
+    stored.push({ ...original, ...row, id })
+    if (submissions.length === 1) throw new Error('Lost acknowledgement')
+    return new Response(null, { status: 201 })
+  })
+  const client = new PostgrestClient('https://example.invalid/rest/v1', { fetch })
+  const from = db.from.getMockImplementation()!
+  db.from.mockImplementation(table => ({
+    ...from(table),
+    insert: (row: Row) => client.from('reminders').insert(row),
+  }))
+  const submit = () => render().find(node => node.type === 'form')!.props.onSubmit!({ preventDefault() {} })
+  const recovery = deferred<Result>()
+  reads.push(recovery)
+  control('New reminder').onChange!({ target: { value: 'New' } })
+  const first = submit()
+  recovery.resolve({ data: null, error: { message: 'Offline read' } })
+  await first
+  expect(control('New reminder').value).toBe('New')
+  await submit()
+  expect(submissions).toHaveLength(2)
+  expect(submissions[1]).toBe(submissions[0])
+  expect(stored.filter(row => row.text === 'New').map(row => row.id)).toEqual([submissions[0]])
+  expect(control('New reminder').value).toBe('')
+
+  control('New reminder').onChange!({ target: { value: 'New' } })
+  await submit()
+  expect(submissions[2]).not.toBe(submissions[0])
+  expect(stored.filter(row => row.text === 'New')).toHaveLength(2)
+})
+
+it('keeps a draft and its ID when the insert promise rejects outright', async () => {
+  control('New reminder').onChange!({ target: { value: 'New' } })
+  const submit = () => render().find(node => node.type === 'form')!.props.onSubmit!({ preventDefault() {} })
+  const from = db.from.getMockImplementation()!
+  const attempts: Row[] = []
+  db.from.mockImplementation(table => ({
+    ...from(table),
+    insert: async (row: Row) => {
+      attempts.push(row)
+      if (attempts.length === 1) throw new Error('Offline')
+      stored.push({ ...original, ...row })
+      return { error: null }
+    },
+  }))
+  await submit()
+  expect(control('New reminder').value).toBe('New')
+  expect(control('New reminder').disabled).toBe(false)
+  await submit()
+  expect(attempts[1].id).toBe(attempts[0].id)
+  expect(control('New reminder').value).toBe('')
 })

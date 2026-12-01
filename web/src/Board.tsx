@@ -58,6 +58,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const cleanupRef = useRef({ pending: false, nextAttemptAt: 0 })
   const reorderingRef = useRef(false)
   const addingRef = useRef(false)
+  const submittedDraft = useRef<{ id: string; text: string } | null>(null)
   const deferredRefreshRef = useRef<(() => void) | null>(null)
   const pendingMutationsRef = useRef(new Set<string>())
   const [pendingMutations, setPendingMutations] = useState(new Set<string>())
@@ -132,6 +133,11 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     else {
       const refreshed = data ?? []
       setReminders(refreshed)
+      if (submittedDraft.current && refreshed.some(item => item.id === submittedDraft.current?.id)) {
+        submittedDraft.current = null
+        setText('')
+        setError('')
+      }
       setEditingId(current => refreshed.some(item => item.id === current) ? current : null)
     }
     const synced = prefsResult.data?.max_lines
@@ -193,18 +199,31 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     addingRef.current = true
     ++loadSequence.current
     setAdding(true)
-    setText('')
     setError('')
+    const draft = submittedDraft.current?.text === value
+      ? submittedDraft.current
+      : { id: crypto.randomUUID(), text: value }
+    submittedDraft.current = draft
     try {
-      const nextOrder = nextSortOrder(reminders)
-      const { error: insertError } = await supabase
-        .from('reminders')
-        .insert({ text: value, user_id: session.user.id, sort_order: nextOrder })
-      if (insertError) {
-        setText(value)
-        setError(reminderErrorMessage(insertError))
+      try {
+        const { error: insertError } = await supabase
+          .from('reminders')
+          .insert({ id: draft.id, text: value, user_id: session.user.id, sort_order: nextSortOrder(reminders) })
+        if (submittedDraft.current === draft) {
+          if (insertError) setError(reminderErrorMessage(insertError))
+          else {
+            submittedDraft.current = null
+            setText('')
+          }
+        }
+      } catch (error) {
+        if (submittedDraft.current === draft) setError(agentKeyErrorMessage(error))
       }
+      // A committed insert can report failure, including a duplicate key on retry.
+      // Only a successful acknowledgement or a read of its ID consumes the draft.
       await load()
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
     } finally {
       addingRef.current = false
       setAdding(false)
@@ -460,7 +479,10 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
               <Input
                 className="pl-9"
                 value={text}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => {
+                  if (event.target.value.trim() !== submittedDraft.current?.text) submittedDraft.current = null
+                  setText(event.target.value)
+                }}
                 placeholder={boardFull ? 'Board full — combine lines instead' : "What shouldn't you forget?"}
                 maxLength={500}
                 disabled={boardFull || adding || reordering}
