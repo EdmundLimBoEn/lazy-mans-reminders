@@ -36,6 +36,15 @@ final class AuthSessionClient {
         )
     }
 
+    func restoreSession() async -> Session? {
+        do {
+            return try await auth.session
+        } catch {
+            // An unavailable SDK session is not an explicit sign-out.
+            return auth.currentSession
+        }
+    }
+
     func from(_ table: String) -> PostgrestQueryBuilder { dataClient.from(table) }
 
     var functions: FunctionsClient { dataClient.functions }

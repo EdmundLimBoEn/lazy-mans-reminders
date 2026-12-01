@@ -41,7 +41,10 @@ final class AuthManager: ObservableObject {
 
     @Published private(set) var session: Session? {
         willSet { isSharedSessionReady = false }
-        didSet { updateAppleCredentialContext() }
+        didSet {
+            if session != nil { needsRestorationRetry = false }
+            updateAppleCredentialContext()
+        }
     }
     @Published private(set) var isRestoringSession = true
     @Published private(set) var isSharedSessionReady = false
@@ -57,6 +60,7 @@ final class AuthManager: ObservableObject {
     private var credentialObservers: Set<AnyCancellable> = []
     private var isEndingSession = false
     private var restorationTask: Task<Void, Never>?
+    private var needsRestorationRetry = false
     private var pendingAppleNonce: String?
     /// Safari cannot follow a 303 onto a custom scheme, so magic links land on HTTPS first.
     private let magicLinkRedirectURL = LMRWeb.iosAuthRedirect
@@ -70,6 +74,7 @@ final class AuthManager: ObservableObject {
                 .sink { [weak self] _ in
                     Task { @MainActor [weak self] in
                         await self?.waitForRestoration()
+                        await self?.retryRestorationIfNeeded()
                         await self?.checkAppleCredential()
                     }
                 }
@@ -84,17 +89,23 @@ final class AuthManager: ObservableObject {
                     await self?.applyAuthEvent(event, nextSession: nextSession)
                 }
             }
-            do {
-                session = try await client.auth.session
-            } catch {
-                // An offline refresh is not a sign-out. Keep the cached board and activity.
-                session = client.auth.currentSession
-            }
+            let restored = await client.restoreSession()
+            needsRestorationRetry = restored == nil
+            session = restored
             await shareSession()
             isRestoringSession = false
             Task { await checkAppleCredential() }
         }
         Task { await observeSharedSessionRefresh() }
+    }
+
+    private func retryRestorationIfNeeded() async {
+        await authSessionGate.withLock {
+            guard needsRestorationRetry, session == nil, !isEndingSession, !isAuthenticating else { return }
+            guard let restored = await client.restoreSession() else { return }
+            session = restored
+            await shareSession()
+        }
     }
 
     private func applyAuthEvent(_ event: AuthChangeEvent, nextSession: Session?) async {
@@ -105,9 +116,13 @@ final class AuthManager: ObservableObject {
                 eventUserID: nextSession?.user.id, eventAccessToken: nextSession?.accessToken,
                 currentUserID: current?.user.id, currentAccessToken: current?.accessToken
             ) else { return }
-            if event == .signedOut && current == nil { loginContext.clear() }
+            if event == .signedOut && current == nil {
+                needsRestorationRetry = false
+                loginContext.clear()
+            }
+            let recoveredSession = session == nil && current != nil
             session = current
-            if event == .initialSession || event == .signedIn || event == .userUpdated {
+            if recoveredSession || event == .initialSession || event == .signedIn || event == .userUpdated {
                 Task { await checkAppleCredential() }
             }
             await shareSession(clearWhenSignedOut: event == .signedOut)
@@ -353,6 +368,7 @@ final class AuthManager: ObservableObject {
             removeDeviceToken: { try await self.removeDeviceToken() },
             signOutSDK: { try? await self.client.auth.signOut() },
             clearPublishedSession: {
+                self.needsRestorationRetry = false
                 self.loginContext.clear()
                 self.session = nil
                 self.notice = nil
@@ -378,6 +394,7 @@ final class AuthManager: ObservableObject {
             pushRegistration.bind(userID: nil)
             // Auth user is already gone; local sign-out may fail — clear client state either way.
             try? await client.auth.signOut()
+            needsRestorationRetry = false
             loginContext.clear()
             session = nil
             await ReminderStore.shared.clearUserData()
