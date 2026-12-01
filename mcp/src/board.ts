@@ -104,19 +104,21 @@ async function listBoard(
   status: 'active' | 'completed' | 'all',
 ): Promise<BoardResult> {
   const [active, prefs] = await Promise.all([
-    supabase
-      .from('reminders')
-      .select('id', { count: 'exact', head: true })
-      .eq('user_id', session.userId)
-      .eq('is_done', false),
+    status === 'completed'
+      ? supabase
+        .from('reminders')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', session.userId)
+        .eq('is_done', false)
+      : null,
     supabase
       .from('lock_screen_prefs')
       .select('max_lines')
       .eq('user_id', session.userId)
       .maybeSingle(),
   ])
-  if (active.error) return boardErrorFromStorage('list_count', active.error)
-  if (active.count === null) return boardErrorFromStorage('list_count', { message: 'Active count missing' })
+  if (active?.error) return boardErrorFromStorage('list_count', active.error)
+  if (active?.count === null) return boardErrorFromStorage('list_count', { message: 'Active count missing' })
   if (prefs.error) return boardErrorFromStorage('list_preferences', prefs.error)
 
   const reminders: ReminderSelect[] = []
@@ -145,7 +147,8 @@ async function listBoard(
     a.sort_order - b.sort_order ||
     a.created_at.localeCompare(b.created_at) ||
     a.id.localeCompare(b.id))
-  const capacity = capacityFromUsed(active.count, effectiveMaximum(prefs.data?.max_lines))
+  const used = active?.count ?? reminders.filter(row => !row.is_done).length
+  const capacity = capacityFromUsed(used, effectiveMaximum(prefs.data?.max_lines))
   return { kind: 'snapshot', snapshot: { reminders, capacity } }
 }
 

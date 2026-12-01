@@ -28,7 +28,6 @@ const quotaError = { message: 'You can have at most 16 active reminders. Complet
 function setup(error: typeof quotaError | null = quotaError, listFails = false) {
   const changed = { ...active[0], id, is_done: false }
   const update = { update: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: error ? null : changed, error }) }
-  const count = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), then: (resolve: (value: unknown) => unknown) => Promise.resolve({ count: active.length, error: null }).then(resolve) }
   const list = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), gt: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(), range: vi.fn().mockResolvedValue({ data: [], error: null }).mockResolvedValueOnce({
     data: active,
     count: active.length,
@@ -36,17 +35,17 @@ function setup(error: typeof quotaError | null = quotaError, listFails = false) 
   }) }
   const prefs = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: { max_lines: 6 }, error: null }) }
   const rpc = vi.fn().mockReturnValue(update)
-  const from = vi.fn().mockReturnValueOnce(count).mockReturnValueOnce(prefs).mockReturnValue(list)
+  const from = vi.fn().mockReturnValueOnce(prefs).mockReturnValue(list)
   vi.mocked(createServiceRoleClient).mockReturnValue({ from, rpc } as unknown as SupabaseClient)
   createServer(session, {} as Env)
-  return { update, count, list, from, rpc }
+  return { update, list, from, rpc }
 }
 
 afterEach(() => vi.restoreAllMocks())
 
 describe('reopen_reminder', () => {
   it('returns the hard quota and owner active snapshot even when the display limit is lower', async () => {
-    const { update, count, list, rpc } = setup()
+    const { update, list, rpc } = setup()
     const result = await handlers.get('reopen_reminder')!({ id })
     expect(result.isError).toBe(true)
     expect(result.content[1].text).toBe(POST_IT_HINT)
@@ -61,8 +60,7 @@ describe('reopen_reminder', () => {
     expect(list.eq).toHaveBeenCalledWith('user_id', session.userId)
     expect(list.eq).toHaveBeenCalledWith('is_done', false)
     expect(list.range).toHaveBeenCalledWith(0, 999)
-    expect(count.select).toHaveBeenCalledWith('id', { count: 'exact', head: true })
-    expect(count.eq.mock.calls).toEqual([['user_id', session.userId], ['is_done', false]])
+    expect(list.select).not.toHaveBeenCalledWith('id', { count: 'exact', head: true })
   })
 
   it('retains capacity information if the snapshot cannot be read', async () => {
@@ -95,10 +93,9 @@ describe('add_reminder capacity message', () => {
   it.each([6, 9, 16])('preserves JSON and includes plain language at a %i-line budget', async maximum => {
     const { rpc, from } = setup()
     rpc.mockResolvedValue({ data: null, error: { message: 'LMR_CAPACITY_REACHED', details: String(maximum) } })
-    const count = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), then: (resolve: (value: unknown) => unknown) => Promise.resolve({ count: maximum, error: null }).then(resolve) }
     const prefs = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: { max_lines: maximum }, error: null }) }
     const list = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), gt: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(), range: vi.fn().mockResolvedValue({ data: [], error: null }).mockResolvedValueOnce({ data: active.slice(0, maximum), error: null }) }
-    from.mockReset().mockReturnValueOnce(count).mockReturnValueOnce(prefs).mockReturnValue(list)
+    from.mockReset().mockReturnValueOnce(prefs).mockReturnValue(list)
     const result = await handlers.get('add_reminder')!({ text: 'New' })
     expect(result.isError).toBe(true)
     expect(JSON.parse(result.content[0].text)).toMatchObject({
