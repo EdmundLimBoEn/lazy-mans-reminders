@@ -139,7 +139,9 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
             if (prefSequence !== loadSequence.current || revision !== preferences.revision) continue
             if (prefsResult.error) throw prefsResult.error
             const synced = prefsResult.data?.max_lines
-            if (typeof synced === 'number' && synced >= 1) {
+            if (prefsResult.data === null) {
+              setMaxLines(DEFAULT_LOCK_SCREEN_MAX_LINES)
+            } else if (typeof synced === 'number' && synced >= 1) {
               setMaxLines(effectiveMaximum(synced))
             }
           } catch (error) {

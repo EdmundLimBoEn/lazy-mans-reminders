@@ -72,7 +72,7 @@ type Result = { data: Row[]; error: null } | { data: null; error: { message: str
 const readScope = vi.fn()
 let stored: Row[]
 let reads: ReturnType<typeof deferred<Result>>[]
-type PrefsResult = { data: { max_lines: number }; error: null } | { data: null; error: { message: string } }
+type PrefsResult = { data: { max_lines: number } | null; error: null } | { data: null; error: { message: string } }
 let prefsReads: ReturnType<typeof deferred<PrefsResult>>[]
 let write: ReturnType<typeof deferred<{ error: { message: string; details?: string } | null }>>
 
@@ -553,6 +553,30 @@ it('shows refreshed reminders and a resolved preference error together', async (
   expect(displayed()).toEqual(['Refreshed'])
   expect(hasCopy('Preferences unavailable')).toBe(true)
   expect(render().some(node => Array.isArray(node.props.children) && node.props.children.join('') === '1/6 thing on your mind')).toBe(true)
+})
+
+it.each([
+  { outcome: 'empty result', result: { data: null, error: null }, maximum: 6 },
+  { outcome: 'read error', result: { data: null, error: { message: 'Preferences unavailable' } }, maximum: 1 },
+])('refreshes a full board after a preference $outcome', async ({ result, maximum }) => {
+  const initial = deferred<PrefsResult>()
+  prefsReads.push(initial)
+  initial.resolve({ data: { max_lines: 1 }, error: null })
+  await hooks.load!()
+  const showsCapacity = (limit: number) => render().some(node =>
+    Array.isArray(node.props.children) && node.props.children.join('') === `1/${limit} thing on your mind`)
+  await vi.waitFor(() => expect(showsCapacity(1)).toBe(true))
+  expect(control('New reminder').disabled).toBe(true)
+
+  const refresh = deferred<PrefsResult>()
+  prefsReads.push(refresh)
+  refresh.resolve(result)
+  await hooks.load!()
+  await vi.waitFor(() => expect(showsCapacity(maximum)).toBe(true))
+  expect(control('New reminder').disabled).toBe(maximum === 1)
+  control('New reminder').onChange!({ target: { value: 'Next' } })
+  expect(render().find(node => node.props.children === 'Add')!.props.disabled).toBe(maximum === 1)
+  expect(hasCopy('Preferences unavailable')).toBe(maximum === 1)
 })
 
 it.each(['resolve', 'reject'] as const)('coalesces ten board loads into one pending preference read and one follow-up (%s)', async outcome => {
