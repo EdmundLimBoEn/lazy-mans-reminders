@@ -813,6 +813,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
     const trimmed = submittedName.trim()
     if (!trimmed || minted !== null || operationInFlight.current) return
     operationInFlight.current = true
+    ++loadSequence.current
     setBusy(true)
     setError('')
     try {
@@ -835,6 +836,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
   async function revoke(id: string) {
     if (operationInFlight.current) return
     operationInFlight.current = true
+    ++loadSequence.current
     setBusy(true)
     setError('')
     try {
