@@ -3,6 +3,7 @@ import type { ReactElement, ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import App from './App'
 import Board from './Board'
+import { AlertDialogContent } from './components/ui/alert-dialog'
 
 const hooks = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0 }))
 const db = vi.hoisted(() => ({
@@ -29,7 +30,7 @@ vi.mock('react', async (original) => ({
   useEffect: () => {},
 }))
 
-type Props = { disabled?: boolean; children?: ReactNode; open?: boolean; onClick?: () => void; session?: Session; onOpenChange?: (open: boolean) => void }
+type Props = { role?: string; disabled?: boolean; children?: ReactNode; open?: boolean; onClick?: () => void; session?: Session; onOpenChange?: (open: boolean) => void }
 function nodes(node: ReactNode): ReactElement<Props>[] {
   if (Array.isArray(node)) return node.flatMap(nodes)
   if (!node || typeof node !== 'object' || !('props' in node)) return []
@@ -59,7 +60,9 @@ function render(userId: string) {
   const button = (label: string) => tree.find(node => node.props.onClick && nodes(node).some(child =>
     child.props.children === label || (Array.isArray(child.props.children) && child.props.children.includes(label)),
   ))!
+  const dialog = tree.find(node => node.type === AlertDialogContent)!
   return {
+    dialogAlert: nodes(dialog).find(node => node.props.role === 'alert')?.props.children,
     open: tree.find(node => typeof node.props.open === 'boolean')!.props.open,
     click: (label: string) => button(label).props.onClick!(),
     disabled: (label: string) => button(label).props.disabled,
@@ -83,6 +86,28 @@ it('resets the open deletion confirmation on an account identity change', () => 
   render('A').click('Delete account')
   expect(render('A').open).toBe(true)
   expect(render('B').open).toBe(false)
+})
+
+it('shows endpoint errors inside the open deletion alert dialog and clears them on retry or dismissal', async () => {
+  const error = 'Deletion temporarily unavailable'
+  db.functions.invoke.mockResolvedValueOnce({ data: null, error: new Error(error) })
+  render('A').click('Delete account')
+  render('A').click('Delete forever')
+  await vi.waitFor(() => expect(render('A').dialogAlert).toBe(error))
+  const failed = render('A')
+  expect(failed.open).toBe(true)
+  expect(failed.disabled('Delete forever')).toBe(false)
+  expect(db.auth.signOut).not.toHaveBeenCalled()
+
+  db.functions.invoke.mockResolvedValueOnce({ data: null, error: new Error(error) })
+  failed.click('Delete forever')
+  expect(render('A').dialogAlert).toBeUndefined()
+  expect(render('A').disabled('Deleting…')).toBe(true)
+  await vi.waitFor(() => expect(render('A').dialogAlert).toBe(error))
+  render('A').dismiss()
+  expect(render('A').open).toBe(false)
+  render('A').click('Delete account')
+  expect(render('A').dialogAlert).toBeUndefined()
 })
 
 it('releases deletion busy state when getSession rejects', async () => {
