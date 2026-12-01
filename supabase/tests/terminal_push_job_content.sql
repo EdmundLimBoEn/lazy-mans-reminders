@@ -1,7 +1,7 @@
 -- Disposable database only. Transport is replaced transactionally; no HTTP calls.
 begin;
 create or replace function public.post_reminder_push(payload jsonb) returns bigint
-language sql as $$ select 1::bigint $$;
+language plpgsql as $$ begin raise exception 'fixture transport outage'; end $$;
 
 do $$
 declare
@@ -12,6 +12,7 @@ declare
   completed_id uuid;
   exhausted_id uuid;
   pending_id uuid;
+  retry_id uuid;
 begin
   insert into auth.users(id) values (owner_id);
   insert into public.device_tokens(token, user_id) values (device, owner_id);
@@ -34,7 +35,13 @@ begin
     and alert_sent and attempts = 1 and user_id = owner_id and device_token = device),
     'completed_job_drops_content_and_preserves_metadata';
 
+  insert into public.reminder_push_jobs(user_id, device_token, payload, outcomes, attempts)
+    values (owner_id, device, event, progress, 11) returning id into retry_id;
   perform public.dispatch_reminder_push_jobs();
+  assert exists (select 1 from public.reminder_push_jobs where id = retry_id
+    and status = 'pending' and payload = event and outcomes = progress and attempts = 11
+    and next_attempt_at >= now() + interval '2 minutes'),
+    'failed_submission_preserves_pending_content_and_attempts';
   assert exists (select 1 from public.reminder_push_jobs where id = exhausted_id
     and status = 'exhausted' and payload = '{}' and outcomes = '{}' and attempts = 12),
     'exhausted_job_drops_content_on_dispatch';
