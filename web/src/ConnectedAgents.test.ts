@@ -24,7 +24,7 @@ vi.mock('react', async original => ({
   useEffect: (effect: typeof hooks.effect) => { hooks.effect = effect },
 }))
 
-type Props = { children?: ReactNode; onClick?: () => void; disabled?: boolean; role?: string; 'aria-busy'?: boolean }
+type Props = { children?: ReactNode; onClick?: () => void; disabled?: boolean; role?: string; 'aria-busy'?: boolean; 'aria-label'?: string }
 function nodes(node: ReactNode): ReactElement<Props>[] {
   if (Array.isArray(node)) return node.flatMap(nodes)
   if (!node || typeof node !== 'object' || !('props' in node)) return []
@@ -326,4 +326,32 @@ it.each(['http error', 'rejection'])('suppresses a late revoke %s after refresh 
   expect(names()).toEqual(['Other agent'])
   expect(error()).toBeUndefined()
   expect(fetchMock).toHaveBeenCalledTimes(3)
+})
+
+it('distinguishes same-name connections by approval time and revokes the selected older grant', async () => {
+  const older = { ...agent, redirectOrigin: 'https://example.com', createdAt: Date.parse('2026-11-20T10:15:00Z') / 1000 }
+  const newer = { ...older, id: 'grant-456', createdAt: Date.parse('2026-11-21T12:30:00Z') / 1000 }
+  const connection = (grant: typeof older) => `Connected ${new Date(grant.createdAt * 1000).toLocaleString()}`
+  const label = (grant: typeof older) => `Revoke Test agent, returns to https://example.com, ${connection(grant)}`
+
+  fetchMock.mockResolvedValueOnce(response([newer, older]))
+  render()
+  hooks.effect!()
+  await vi.waitFor(() => {
+    expect(render().filter(node => node.type === 'span').map(node => node.props.children))
+      .toEqual(expect.arrayContaining([connection(newer), connection(older)]))
+    expect(render().filter(node => node.props.children === 'Revoke').map(node => node.props['aria-label']))
+      .toEqual([label(newer), label(older)])
+  })
+
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+  fetchMock.mockResolvedValueOnce(response([newer]))
+  render().find(node => node.props['aria-label'] === label(older))!.props.onClick!()
+  await vi.waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/grants\/revoke$/), expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ grantId: older.id }),
+    }))
+    expect(render().filter(node => node.props.children === 'Revoke').map(node => node.props['aria-label']))
+      .toEqual([label(newer)])
+  })
 })

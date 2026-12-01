@@ -94,17 +94,26 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
         <p className="connected-empty rounded-lg border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">No connected agents.</p>
       ) : (
         <ul className="agent-token-list divide-y rounded-lg border" aria-label="Connected agents">
-          {grants.map((grant) => (
-            <li key={grant.id} className="flex items-center justify-between gap-4 py-2 pr-2 pl-3">
-              <div className="grid min-w-0 gap-0.5">
-                <strong className="truncate text-sm font-medium">{grant.clientName ?? 'Unnamed agent'}</strong>
-                {grant.redirectOrigin && <span className="truncate text-xs text-muted-foreground">Returns to {grant.redirectOrigin}</span>}
-              </div>
-              <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" type="button" disabled={busy} onClick={() => void revoke(grant.id)}>
-                Revoke
-              </Button>
-            </li>
-          ))}
+          {grants.map((grant) => {
+            const connectedAt = new Date(grant.createdAt * 1000)
+            const connection = grant.createdAt > 0 && Number.isFinite(connectedAt.getTime())
+              ? `Connected ${connectedAt.toLocaleString()}`
+              : 'Connection date unknown'
+            const name = grant.clientName ?? 'Unnamed agent'
+            const revokeLabel = `Revoke ${name}${grant.redirectOrigin ? `, returns to ${grant.redirectOrigin}` : ''}, ${connection}`
+            return (
+              <li key={grant.id} className="flex items-center justify-between gap-4 py-2 pr-2 pl-3">
+                <div className="grid min-w-0 gap-0.5">
+                  <strong className="truncate text-sm font-medium">{name}</strong>
+                  {grant.redirectOrigin && <span className="truncate text-xs text-muted-foreground">Returns to {grant.redirectOrigin}</span>}
+                  <span className="text-xs text-muted-foreground">{connection}</span>
+                </div>
+                <Button aria-label={revokeLabel} variant="ghost" size="sm" className="text-destructive hover:text-destructive" type="button" disabled={busy} onClick={() => void revoke(grant.id)}>
+                  Revoke
+                </Button>
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>
