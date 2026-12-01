@@ -534,7 +534,6 @@ actor ReminderStore {
         // Exclude reorder before authentication or transport can suspend the actor.
         pendingCreates += 1
         defer { pendingCreates -= 1 }
-        let nextOrder = (cached().map(\.sortOrder).max() ?? -1) + pendingCreates
         let identityRevision = defaults.string(forKey: identityRevisionKey)
         guard let session = await loadFreshSession() else {
             throw StoreError.signedOut
@@ -576,12 +575,19 @@ actor ReminderStore {
             let id: UUID?
             let text: String
             let userID: UUID
-            let sortOrder: Int
 
             enum CodingKeys: String, CodingKey {
                 case id, text
                 case userID = "user_id"
                 case sortOrder = "sort_order"
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeIfPresent(id, forKey: .id)
+                try container.encode(text, forKey: .text)
+                try container.encode(userID, forKey: .userID)
+                try container.encodeNil(forKey: .sortOrder)
             }
         }
         var request = URLRequest(url: supabaseURL.appending(path: "rest/v1/reminders"))
@@ -592,7 +598,7 @@ actor ReminderStore {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("return=representation", forHTTPHeaderField: "Prefer")
         request.httpBody = try ReminderJSON.encoder.encode(
-            CreateBody(id: id, text: trimmed, userID: ownerID, sortOrder: nextOrder)
+            CreateBody(id: id, text: trimmed, userID: ownerID)
         )
         let (responseData, response) = try await requestData(request)
         guard let http = response as? HTTPURLResponse else {

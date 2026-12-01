@@ -126,7 +126,7 @@ final class ReminderStoreReorderTests: XCTestCase {
         XCTAssertEqual(cache, reordered)
     }
 
-    func testOverlappingCreatesReserveDistinctSortOrders() async throws {
+    func testOverlappingCreatesRequestServerAssignedSortOrders() async throws {
         let fixture = Fixture()
         defer { fixture.cleanUp() }
         let firstStarted = expectation(description: "First create suspended")
@@ -138,9 +138,8 @@ final class ReminderStoreReorderTests: XCTestCase {
         await fulfillment(of: [firstStarted], timeout: 3)
         let second = Task { try await store.create(text: "Second") }
         await fulfillment(of: [secondStarted], timeout: 3)
-        let orders = try await network.postedSortOrders()
-        XCTAssertEqual(orders, [7, 8])
-        XCTAssertEqual(Set(orders).count, orders.count)
+        let requests = try await network.requestsServerAppend()
+        XCTAssertEqual(requests, [true, true])
 
         let created = Reminder(id: UUID(), userID: fixture.reminders[0].userID,
                                text: "First", sortOrder: 7, isDone: false,
@@ -155,6 +154,24 @@ final class ReminderStoreReorderTests: XCTestCase {
         let secondBoard = try await second.value
         XCTAssertEqual(firstBoard, fixture.reminders + [created])
         XCTAssertEqual(secondBoard, fixture.reminders + [created, secondCreated])
+    }
+
+    func testCreateRequestsServerAppendAtIntegerBoundary() async throws {
+        let fixture = Fixture(maximumPosition: Int(Int32.max))
+        defer { fixture.cleanUp() }
+        let started = expectation(description: "Create suspended")
+        let network = HeldCreates(started: [started])
+        let store = fixture.makeStore { try await network.send($0) }
+        try await fixture.seed(store)
+        let create = Task { try await store.createAcknowledged(text: "New") }
+        await fulfillment(of: [started], timeout: 3)
+        let requests = try await network.requestsServerAppend()
+        XCTAssertEqual(requests, [true])
+        let created = Reminder(id: UUID(), userID: fixture.reminders[0].userID,
+                               text: "New", sortOrder: 3, isDone: false, createdAt: fixture.reminders[0].createdAt)
+        await network.finish(index: 0, data: try ReminderJSON.encoder.encode([created]))
+        let result = try await create.value
+        XCTAssertEqual(result.created, created)
     }
 
     func testReorderWaitsForEveryCreateAndRecoversAfterSuccessFailureAndCancellation() async throws {
@@ -270,13 +287,10 @@ final class ReminderStoreReorderTests: XCTestCase {
             }
         }
 
-        func postedSortOrders() throws -> [Int] {
-            struct Body: Decodable {
-                let sortOrder: Int
-                enum CodingKeys: String, CodingKey { case sortOrder = "sort_order" }
-            }
-            return try requests.map { request in
-                try ReminderJSON.decoder.decode(Body.self, from: XCTUnwrap(request.httpBody)).sortOrder
+        func requestsServerAppend() throws -> [Bool] {
+            try requests.map { request in
+                let body = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody))
+                return (body as? [String: Any])?["sort_order"] is NSNull
             }
         }
 
@@ -325,11 +339,11 @@ final class ReminderStoreReorderTests: XCTestCase {
         let suiteName = "ReminderStoreReorderTests.\(UUID())"
         let defaults: UserDefaults
         let reminders: [Reminder]
-        init() {
+        init(maximumPosition: Int = 6) {
             defaults = UserDefaults(suiteName: suiteName)!
             let owner = UUID()
             reminders = (0..<3).map { index in
-                Reminder(id: UUID(), userID: owner, text: "Note \(index)", sortOrder: index * 3,
+                Reminder(id: UUID(), userID: owner, text: "Note \(index)", sortOrder: index == 2 ? maximumPosition : index * 3,
                          isDone: false, createdAt: Date(timeIntervalSince1970: 1_775_000_000))
             }
         }

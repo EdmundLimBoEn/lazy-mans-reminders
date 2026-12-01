@@ -718,13 +718,23 @@ it.each(['empty', 'error', 'populated'] as const)('gates the empty board copy on
   expect(displayed()).toEqual(outcome === 'populated' ? ['Original'] : [])
 })
 
+it('requests a server append at the integer position boundary', async () => {
+  stored = [{ ...original, sort_order: 2147483647 }]
+  await hooks.load!()
+  mutate('add')
+  expect(db.insert).toHaveBeenCalledWith({ id: expect.any(String), text: 'New', user_id: 'user', sort_order: null })
+  stored = [original, { ...original, id: 'new', text: 'New', sort_order: 1 }]
+  write.resolve({ error: null })
+  await vi.waitFor(() => expect(displayed()).toEqual(['Original', 'New']))
+})
+
 it('drops a second add while the first insert is in flight', async () => {
   control('New reminder').onChange!({ target: { value: 'New' } })
   const submit = render().find(node => node.type === 'form')!.props.onSubmit!
   submit({ preventDefault() {} })
   submit({ preventDefault() {} })
   expect(db.insert).toHaveBeenCalledTimes(1)
-  expect(db.insert).toHaveBeenCalledWith({ id: expect.any(String), text: 'New', user_id: 'user', sort_order: 1 })
+  expect(db.insert).toHaveBeenCalledWith({ id: expect.any(String), text: 'New', user_id: 'user', sort_order: null })
   stored = [original, { ...original, id: 'new', text: 'New', sort_order: 1 }]
   write.resolve({ error: null })
   await vi.waitFor(() => expect(displayed()).toEqual(['Original', 'New']))

@@ -83,6 +83,7 @@ historical=(
 )
 
 latest=(
+  supabase/tests/direct_append_order.sql
   supabase/tests/agent_token_last_use_budget.sql
   supabase/tests/reorder_reminders_budget.sql
   supabase/tests/activitykit_token_bounds.sql
