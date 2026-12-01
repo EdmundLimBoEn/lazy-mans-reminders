@@ -4,6 +4,7 @@ import {
   pushReplay,
 } from "../_shared/push_replay.ts";
 import { pruneAlertToken } from "../_shared/alert_token_store.ts";
+import { postgrestErrorCodeForLog } from "../_shared/postgrest_error_log.ts";
 import { markActivityEnded } from "../_shared/live_activity_store.ts";
 import {
   deliverDevices,
@@ -126,7 +127,7 @@ async function secretsMatch(
 
 type DeviceSendResult = SendResult;
 
-async function clearLiveActivityColumn(
+export async function clearLiveActivityColumn(
   supabase: ServiceClient,
   userId: string,
   alertToken: string,
@@ -148,13 +149,16 @@ async function clearLiveActivityColumn(
   if (expectedToken) query = query.eq(column, expectedToken);
   const { error } = await query;
   if (error) {
-    console.error(`Could not clear ${column}`, error);
+    console.error(
+      `Could not clear ${column}`,
+      postgrestErrorCodeForLog(error.code),
+    );
     // Keep reconciliation retryable until cleanup succeeds, before caching invalid.
     throw new Error(`Could not clear ${column}`);
   }
 }
 
-async function stampActivityStartedIfMissing(
+export async function stampActivityStartedIfMissing(
   supabase: ServiceClient,
   userId: string,
   alertToken: string,
@@ -167,7 +171,10 @@ async function stampActivityStartedIfMissing(
     .eq("user_id", userId)
     .is("activity_started_at", null);
   if (error) {
-    console.error("Could not record Live Activity start time", error);
+    console.error(
+      "Could not record Live Activity start time",
+      postgrestErrorCodeForLog(error.code),
+    );
   }
 }
 

@@ -7,7 +7,25 @@ const alertToken = "a".repeat(64);
 const activityToken = "b".repeat(64);
 const registration = "2026-10-28T00:00:00.000Z";
 
-for (const operation of ["alert pruning", "Live Activity end"] as const) {
+const originalServe = Deno.serve;
+const { clearLiveActivityColumn, stampActivityStartedIfMissing } =
+  await (async () => {
+    try {
+      Deno.serve = (() => ({})) as unknown as typeof Deno.serve;
+      return await import("../send-reminder-push/index.ts");
+    } finally {
+      Deno.serve = originalServe;
+    }
+  })();
+
+for (
+  const operation of [
+    "alert pruning",
+    "Live Activity end",
+    "Live Activity clear",
+    "Live Activity stamp",
+  ] as const
+) {
   for (const failure of ["connection", "known code", "unrecognized code"]) {
     Deno.test(`${operation} logs safely on ${failure} failure`, async () => {
       let requestUrl: URL | undefined;
@@ -39,6 +57,16 @@ for (const operation of ["alert pruning", "Live Activity end"] as const) {
             user_id: "owner",
             updated_at: registration,
           }, { kind: "prune", status: 410, reason: "Unregistered" })
+          : operation === "Live Activity clear"
+          ? clearLiveActivityColumn(
+            db,
+            "owner",
+            alertToken,
+            "activity_push_token",
+            activityToken,
+          )
+          : operation === "Live Activity stamp"
+          ? stampActivityStartedIfMissing(db, "owner", alertToken, registration)
           : markActivityEnded(
             db,
             "owner",
@@ -53,7 +81,10 @@ for (const operation of ["alert pruning", "Live Activity end"] as const) {
         console.error = originalError;
       }
 
-      assertEquals(rejection !== undefined, true);
+      assertEquals(
+        rejection !== undefined,
+        operation !== "Live Activity stamp",
+      );
       if (operation === "alert pruning") {
         assertEquals(
           (rejection as Error).message,
@@ -64,7 +95,9 @@ for (const operation of ["alert pruning", "Live Activity end"] as const) {
         requestUrl?.searchParams.get("token") === `eq.${alertToken}`,
         true,
       );
-      if (operation === "Live Activity end") {
+      if (
+        operation === "Live Activity end" || operation === "Live Activity clear"
+      ) {
         assertEquals(
           requestUrl?.searchParams.get("activity_push_token") ===
             `eq.${activityToken}`,
@@ -79,6 +112,10 @@ for (const operation of ["alert pruning", "Live Activity end"] as const) {
       assertEquals(logged, [[
         operation === "alert pruning"
           ? "Could not remove expired APNs token"
+          : operation === "Live Activity clear"
+          ? "Could not clear activity_push_token"
+          : operation === "Live Activity stamp"
+          ? "Could not record Live Activity start time"
           : "Could not record Live Activity end",
         failure === "known code" ? "42501" : "unknown",
       ]]);
