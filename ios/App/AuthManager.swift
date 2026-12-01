@@ -27,21 +27,10 @@ final class AuthManager: ObservableObject {
             .execute()
     }
 
-    private struct LockScreenPrefs: Encodable {
-        let userID: UUID
-        let maxLines: Int
-        let pointSize: Double
-
-        enum CodingKeys: String, CodingKey {
-            case userID = "user_id"
-            case maxLines = "max_lines"
-            case pointSize = "point_size"
-        }
-    }
-
     @Published private(set) var session: Session? {
         willSet { isSharedSessionReady = false }
         didSet {
+            if oldValue?.user.id != session?.user.id { authSessionGate.resetLockScreenPrefs() }
             if session != nil { needsRestorationRetry = false }
             updateAppleCredentialContext()
         }
@@ -429,15 +418,17 @@ final class AuthManager: ObservableObject {
     private func syncLockScreenPrefsWhileLocked() async {
         let maxLines = LockScreenLineBudget.refreshLocalCache()
         guard let userID = session?.user.id else { return }
-        let prefs = LockScreenPrefs(
+        let prefs = AuthSessionGate.LockScreenPrefs(
             userID: userID,
             maxLines: maxLines,
             pointSize: Double(LockScreenLineBudget.pointSize)
         )
-        try? await client
-            .from("lock_screen_prefs")
-            .upsert(prefs, onConflict: "user_id")
-            .execute()
+        await authSessionGate.syncLockScreenPrefs(prefs) {
+            try await client
+                .from("lock_screen_prefs")
+                .upsert(prefs, onConflict: "user_id")
+                .execute()
+        }
     }
 
     private func shareSession(clearWhenSignedOut: Bool = false) async {

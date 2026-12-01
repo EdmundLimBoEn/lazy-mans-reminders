@@ -3,6 +3,55 @@ import XCTest
 
 @MainActor
 final class AuthSessionGateTests: XCTestCase {
+    func testRestoreAndViewSyncCoalesceSuccessfulPreferencesWrite() async {
+        let gate = AuthSessionGate()
+        let prefs = AuthSessionGate.LockScreenPrefs(userID: UUID(), maxLines: 5, pointSize: 12)
+        var writes = 0
+        // Session sharing and the view task acquire the same gate independently.
+        for _ in 0..<2 {
+            await gate.withLock {
+                await gate.syncLockScreenPrefs(prefs) { writes += 1 }
+            }
+        }
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testFailedRestorePreferencesWriteRetriesFromView() async {
+        let gate = AuthSessionGate()
+        let prefs = AuthSessionGate.LockScreenPrefs(userID: UUID(), maxLines: 5, pointSize: 12)
+        var writes = 0
+        for _ in 0..<3 {
+            await gate.withLock {
+                await gate.syncLockScreenPrefs(prefs) {
+                    writes += 1
+                    if writes == 1 { throw URLError(.notConnectedToInternet) }
+                }
+            }
+        }
+        XCTAssertEqual(writes, 2)
+    }
+
+    func testPreferencesChangesAndAccountTransitionsRequireNewWrites() async {
+        let gate = AuthSessionGate()
+        let account = UUID()
+        let original = AuthSessionGate.LockScreenPrefs(userID: account, maxLines: 5, pointSize: 12)
+        var writes = 0
+        await gate.withLock {
+            for prefs in [
+                original,
+                .init(userID: account, maxLines: 6, pointSize: 12),
+                .init(userID: account, maxLines: 6, pointSize: 13),
+                .init(userID: UUID(), maxLines: 6, pointSize: 13),
+                original
+            ] {
+                await gate.syncLockScreenPrefs(prefs) { writes += 1 }
+            }
+            gate.resetLockScreenPrefs()
+            await gate.syncLockScreenPrefs(original) { writes += 1 }
+        }
+        XCTAssertEqual(writes, 6)
+    }
+
     func testFailedPersistenceRetriesBeforePublishingReadiness() async throws {
         let account = UUID()
         for previousAccount in [nil, UUID(), account] as [UUID?] {
