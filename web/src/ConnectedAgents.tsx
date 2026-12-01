@@ -76,7 +76,12 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
         <h3 className="text-sm font-medium">Connected agents</h3>
         <p className="text-sm text-muted-foreground">These finished Allow. Revoke ends that agent’s access to your board.</p>
       </div>
-      {listError && <p className="text-sm text-destructive" role="alert">{listError}</p>}
+      {listError && (
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-sm text-destructive" role="alert">{listError}</p>
+          <Button variant="outline" size="sm" type="button" onClick={() => void load()}>Retry</Button>
+        </div>
+      )}
       {revokeError && <p className="text-sm text-destructive" role="alert">{revokeError.message}</p>}
       {grants === null ? null : grants.length === 0 ? (
         <p className="connected-empty rounded-lg border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">No connected agents.</p>

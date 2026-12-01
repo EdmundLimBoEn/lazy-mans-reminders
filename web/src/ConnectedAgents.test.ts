@@ -84,6 +84,35 @@ it.each(['populated', 'empty', 'http error', 'invalid body', 'rejection'])('gate
     ? 'Could not load connected agents.' : undefined)
 })
 
+it('retries a failed initial list request without revoking any agent', async () => {
+  hooks.states = []
+  fetchMock.mockClear()
+  fetchMock.mockRejectedValueOnce(new Error('Offline'))
+  render()
+  hooks.effect!()
+
+  await vi.waitFor(() => expect(error()).toBe('Could not load connected agents.'))
+  expect(names()).toEqual([])
+  const retry = render().find(node => node.props.children === 'Retry')
+  expect(retry?.props.onClick).toBeDefined()
+
+  fetchMock.mockResolvedValueOnce(response([agent]))
+  retry!.props.onClick!()
+
+  await vi.waitFor(() => {
+    expect(error()).toBeUndefined()
+    expect(names()).toEqual(['Test agent'])
+    const revoke = render().find(node => node.props.children === 'Revoke')
+    expect(revoke?.props.onClick).toBeDefined()
+    expect(revoke?.props.disabled).toBe(false)
+  })
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(fetchMock.mock.calls).toEqual(Array.from({ length: 2 }, () => [
+    expect.stringMatching(/\/grants$/),
+    { headers: { Authorization: 'Bearer token' } },
+  ]))
+})
+
 it.each(['success', 'http error', 'rejection'])('ignores a token-refresh read returning %s after revocation reconciliation', async outcome => {
   const stale = deferred<Response>()
   fetchMock.mockReturnValueOnce(stale.promise)
