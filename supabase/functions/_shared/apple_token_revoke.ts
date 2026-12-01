@@ -152,7 +152,7 @@ function formBody(fields: Record<string, string>): string {
   return new URLSearchParams(fields).toString();
 }
 
-async function postAppleForm(input: {
+export async function postAppleForm(input: {
   url: string;
   fields: Record<string, string>;
   fetchImpl: typeof fetch;
@@ -162,6 +162,7 @@ async function postAppleForm(input: {
   try {
     const response = await input.fetchImpl(input.url, {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: formBody(input.fields),
       signal: controller.signal,
