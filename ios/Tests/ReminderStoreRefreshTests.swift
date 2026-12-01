@@ -346,6 +346,117 @@ final class ReminderStoreRefreshTests: XCTestCase {
         }
     }
 
+    func testForegroundRefreshAndBurstDoNotWaitForOrRepeatMaintenance() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+        let started = expectation(description: "Maintenance suspended")
+        let finished = expectation(description: "Foreground burst finished")
+        let network = MaintenanceNetwork(rows: [fixture.original], started: [started])
+        let store = ReminderStore(defaults: fixture.defaults, credentials: MemorySessionCredentials(),
+                                  serviceURL: URL(string: "https://reminders.invalid")!, anonKey: "test-key",
+                                  requestData: { try await network.send($0) })
+        try await fixture.seed(store, rows: [])
+
+        let burst = Task {
+            for _ in 0..<5 {
+                let rows = try await store.refresh()
+                XCTAssertEqual(rows, [fixture.original])
+            }
+            finished.fulfill()
+        }
+        await fulfillment(of: [started, finished], timeout: 3)
+        let pending = await network.pendingCount
+        XCTAssertEqual(pending, 1)
+        await network.release()
+        try await burst.value
+        let rows = try await store.refresh()
+        let cache = await store.cached()
+        let tokens = await network.maintenanceTokens
+        XCTAssertEqual(rows, [fixture.original])
+        XCTAssertEqual(cache, rows)
+        XCTAssertEqual(tokens, ["Bearer test-token"])
+    }
+
+    func testAccountSwitchStartsIndependentMaintenanceWhilePreviousAccountIsPending() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+        let firstStarted = expectation(description: "First account maintenance suspended")
+        let secondStarted = expectation(description: "Second account maintenance suspended")
+        let firstFinished = expectation(description: "First account board returned")
+        let secondFinished = expectation(description: "Second account board returned")
+        let second = Reminder(id: UUID(), userID: UUID(), text: "Other account", sortOrder: 0,
+                              isDone: false, createdAt: fixture.original.createdAt)
+        let network = MaintenanceNetwork(rows: [fixture.original, second], started: [firstStarted, secondStarted])
+        let store = ReminderStore(defaults: fixture.defaults, credentials: MemorySessionCredentials(),
+                                  serviceURL: URL(string: "https://reminders.invalid")!, anonKey: "test-key",
+                                  requestData: { try await network.send($0) })
+        try await fixture.seed(store, rows: [])
+        let first = Task {
+            let rows = try await store.refresh()
+            XCTAssertEqual(rows, [fixture.original])
+            firstFinished.fulfill()
+        }
+        await fulfillment(of: [firstStarted, firstFinished], timeout: 3)
+        try await store.saveSession(accessToken: "other-token", refreshToken: "other-refresh",
+                                    expiresAt: Date().addingTimeInterval(3600), userID: second.userID)
+        let next = Task {
+            let rows = try await store.refresh()
+            XCTAssertEqual(rows, [second])
+            secondFinished.fulfill()
+        }
+        await fulfillment(of: [secondStarted, secondFinished], timeout: 3)
+        let tokens = await network.maintenanceTokens
+        XCTAssertEqual(tokens, ["Bearer test-token", "Bearer other-token"])
+        await network.release()
+        _ = await first.result
+        try await next.value
+        let rows = try await store.refresh()
+        let finalTokens = await network.maintenanceTokens
+        XCTAssertEqual(rows, [second])
+        XCTAssertEqual(finalTokens, tokens)
+    }
+
+    private actor MaintenanceNetwork {
+        let rows: [Reminder]
+        let started: [XCTestExpectation]
+        private(set) var maintenanceTokens: [String] = []
+        private var pending: [CheckedContinuation<Void, Never>] = []
+        private var released = false
+        var pendingCount: Int { pending.count }
+
+        init(rows: [Reminder], started: [XCTestExpectation]) {
+            self.rows = rows
+            self.started = started
+        }
+
+        func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+            let token = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if request.httpMethod == "POST" {
+                XCTAssertEqual(request.url?.lastPathComponent, "delete_old_completed_reminders")
+                let index = maintenanceTokens.count
+                maintenanceTokens.append(token)
+                if !released {
+                    await withCheckedContinuation { continuation in
+                        pending.append(continuation)
+                        if index < started.count { started[index].fulfill() }
+                    }
+                }
+                return (Data(), response)
+            }
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertTrue(request.url!.absoluteString.contains("is_done=eq.false"))
+            let row = token == "Bearer test-token" ? rows[0] : rows[1]
+            return (try ReminderJSON.encoder.encode([row]), response)
+        }
+
+        func release() {
+            released = true
+            for continuation in pending { continuation.resume() }
+            pending.removeAll()
+        }
+    }
+
     private actor Network {
         let started: [XCTestExpectation]
         let mutation: Reminder
