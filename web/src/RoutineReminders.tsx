@@ -54,11 +54,12 @@ export function RoutineReminders({ userId }: { userId: string }) {
         setReadError('')
         setRoutines(data ?? [])
       }
-      setLoading(false)
     } catch (error) {
       if (generation === readGeneration.current) {
         setReadError(error instanceof Error ? error.message : fallbackMessage ?? String(error))
       }
+    } finally {
+      if (generation === readGeneration.current) setLoading(false)
     }
   }, [userId])
 

@@ -166,6 +166,51 @@ it.each(['empty', 'error', 'populated'] as const)('gates the empty routine copy 
   expect(view.alert).toBe(outcome === 'error' ? 'offline' : undefined)
 })
 
+it('clears initial loading when the query rejects', async () => {
+  hooks.states = []
+  const read = deferred<ReadResult>()
+  mockRead(read.promise)
+  expect(render().submit.disabled).toBe(true)
+  const loading = hooks.load!()
+  read.reject(new Error('Connection lost'))
+  await loading
+
+  const view = render()
+  expect(view.alert).toBe('Connection lost')
+  expect(view.tree.some(node => node.props.children === 'Loading routines…')).toBe(false)
+  expect(view.submit.disabled).toBe(false)
+})
+
+it('only clears initial loading for the current read generation', async () => {
+  hooks.states = []
+  const oldest = deferred<ReadResult>()
+  const older = deferred<ReadResult>()
+  const newer = deferred<ReadResult>()
+  mockRead(oldest.promise)
+  render()
+  const oldestLoad = hooks.load!()
+  mockRead(older.promise)
+  const olderLoad = hooks.load!()
+  mockRead(newer.promise)
+  const newerLoad = hooks.load!()
+
+  oldest.resolve({ data: [routine], error: null })
+  await oldestLoad
+  expect(render().submit.disabled).toBe(true)
+  expect(render().tree.some(node => node.props.children === 'Loading routines…')).toBe(true)
+
+  newer.reject(new Error('Current read failed'))
+  await newerLoad
+  older.resolve({ data: [routine], error: null })
+  await olderLoad
+
+  const view = render()
+  expect(view.alert).toBe('Current read failed')
+  expect(view.tree.some(node => node.props.children === routine.text)).toBe(false)
+  expect(view.tree.some(node => node.props.children === 'Loading routines…')).toBe(false)
+  expect(view.submit.disabled).toBe(false)
+})
+
 it('shows the empty routine copy after a failed load recovers', async () => {
   hooks.states = []
   db.from.mockReturnValue({
