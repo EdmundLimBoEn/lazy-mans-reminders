@@ -81,6 +81,22 @@ it('shows an exchange rejection instead of the splash', async () => {
 })
 
 it.each([
+  [{ message: 'storage unavailable' }, 'storage unavailable'],
+  ['storage unavailable', 'storage unavailable'],
+  [{ message: '' }, 'Could not finish sign-in'],
+  [undefined, 'Could not finish sign-in'],
+])('shows a nonstandard exchange rejection (%j) after effect replay', async (reason, message) => {
+  auth.exchangeCodeForSession.mockRejectedValue(reason)
+  const returnTo = '/connect?state=consent'
+  storage.set(RETURN_TO_KEY, returnTo)
+  callback('/auth/callback?code=account-b')
+  replayEffect()
+  await vi.waitFor(() => expectError(message, returnTo))
+  replayEffect()
+  expect(auth.exchangeCodeForSession).toHaveBeenCalledTimes(1)
+})
+
+it.each([
   ['/', 'Sign-in code expired', 'Sign-in code expired'],
   ['/connect?state=consent', 'Invalid flow state', 'Invalid flow state Start sign-in again so this callback gets a fresh verification code.'],
 ])('shows an exchange failure despite an unrelated session, returning to %s', async (returnTo, message, expected) => {
