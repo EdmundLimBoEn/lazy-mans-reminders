@@ -70,6 +70,12 @@ Deno.test("successful retiring push clears only the token read before sending", 
       }
       return Promise.resolve(new Response(null, { status: 204 }));
     }
+    if (
+      url.pathname === "/rest/v1/device_tokens" &&
+      url.searchParams.get("token") === `gt.${"c".repeat(64)}`
+    ) {
+      return Promise.resolve(Response.json([]));
+    }
     const data = url.pathname === "/rest/v1/device_tokens"
       ? [{
         token: "c".repeat(64),
