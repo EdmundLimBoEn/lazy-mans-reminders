@@ -178,7 +178,12 @@ export function RoutineReminders({ userId }: { userId: string }) {
       if (error) setMutationError(error.message)
       else {
         if (editingId) editStart.current = values
-        if (editingId && data) setRoutines(current => current.map(row => row.id === data.id ? data : row))
+        if (data) setRoutines(current => {
+          if (editingId || current.some(row => row.id === data.id)) {
+            return current.map(row => row.id === data.id ? data : row)
+          }
+          return [...current, data]
+        })
         if (draftRevision.current === submittedRevision) reset()
         await load('Could not save routine')
       }

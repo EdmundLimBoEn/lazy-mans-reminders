@@ -250,7 +250,7 @@ it('retries a committed create with a lost response and still allows a later ide
       throw new Error('Connection lost after commit')
     }
     return new URL(String(input)).pathname.includes('/rpc/')
-      ? Response.json(id)
+      ? Response.json(rows.get(id))
       : new Response(null, { status: 201 })
   }
   const client = new PostgrestClient('https://example.test', { fetch })
@@ -274,6 +274,41 @@ it('retries a committed create with a lost response and still allows a later ide
   render().change('routine-text', 'Tuesday uniform')
   await render().form.onSubmit({ preventDefault() {} })
   expect(rows.size).toBe(2)
+})
+
+it('keeps a successful create visible when its refresh rejects', async () => {
+  render().button('Cancel edit').onClick()
+  mockRead(Promise.resolve({ data: [], error: null }))
+  await hooks.load!()
+  const created = { ...routine, text: 'Water plants', next_run_at: '2026-12-14T11:00:00Z' }
+  render().change('routine-text', created.text)
+  db.rpc.mockImplementationOnce((_name, args) => {
+    created.id = args.p_id
+    return Promise.resolve({ data: created, error: null })
+  })
+  const refresh = deferred<ReadResult>()
+  mockRead(refresh.promise)
+  const saving = render().form.onSubmit({ preventDefault() {} })
+  const expectCreatedRow = () => {
+    const rows = render().tree.filter(node => node.type === 'li')
+    expect(rows.map(row => row.key)).toEqual([created.id])
+    const paragraphs = nodes(rows[0]).filter(node => node.type === 'p').map(node => node.props.children)
+    expect(paragraphs).toContain(created.text)
+    expect(paragraphs).toContain(`Next: ${new Date(created.next_run_at).toLocaleString(undefined, { timeZone: created.timezone })} · ${created.timezone}`)
+  }
+  await vi.waitFor(expectCreatedRow)
+  refresh.reject(new Error('Routine read failed'))
+  await saving
+  expectCreatedRow()
+  expect(render().text.value).toBe('')
+  expect(render().alert).toBe('Routine read failed')
+  expect(render().submit.disabled).toBe(false)
+
+  mockRead(Promise.resolve({ data: [created], error: null }))
+  await hooks.load!()
+  expectCreatedRow()
+  expect(render().alert).toBeUndefined()
+  expect(db.rpc).toHaveBeenCalledTimes(1)
 })
 
 it.each(['create', 'update'] as const)('uses the selected timezone for weekly %s start dates', async (operation) => {
