@@ -257,7 +257,13 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [ready, setReady] = useState(false)
   const [authError, setAuthError] = useState('')
-  const [manualAppleRevocation, setManualAppleRevocation] = useState(false)
+  const [manualAppleRevocationUserId, setManualAppleRevocationUserId] = useState<string | null>(null)
+  const showManualAppleRevocation = manualAppleRevocationUserId &&
+    (!session || session.user.id === manualAppleRevocationUserId)
+
+  if (manualAppleRevocationUserId && session && session.user.id !== manualAppleRevocationUserId) {
+    setManualAppleRevocationUserId(null)
+  }
 
   useEffect(() => {
     const titles: Record<AppRoute, string> = {
@@ -344,7 +350,7 @@ export default function App() {
 
   return (
     <>
-      {manualAppleRevocation && (
+      {showManualAppleRevocation && (
         <Alert role="status" className="mx-auto my-4 w-[calc(100%-2rem)] max-w-2xl">
           <Info aria-hidden="true" />
           <AlertDescription>
@@ -357,7 +363,7 @@ export default function App() {
       )}
       {session
         ? renderLazyRoute(
-          <BoardRoute key={session.user.id} session={session} onNavigate={navigate} onAccountDeleted={setManualAppleRevocation} />,
+          <BoardRoute key={session.user.id} session={session} onNavigate={navigate} onAccountDeleted={manual => setManualAppleRevocationUserId(manual ? session.user.id : null)} />,
         )
         : <SignIn onNavigate={navigate} />}
     </>
