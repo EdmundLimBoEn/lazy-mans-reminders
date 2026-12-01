@@ -82,7 +82,14 @@ Deno.test("renewal replay preserves the accepted transition and replacement regi
           Object.assign(device, body);
           return Promise.resolve(new Response(null, { status: 204 }));
         }
-        return reply(url.searchParams.has("or") ? [device] : device);
+        if (url.searchParams.has("or")) {
+          return reply(
+            url.searchParams.get("token") === `gt.${device.token}`
+              ? []
+              : [device],
+          );
+        }
+        return reply(device);
       case "/rest/v1/reminders":
         return reply([{
           id: "reminder",

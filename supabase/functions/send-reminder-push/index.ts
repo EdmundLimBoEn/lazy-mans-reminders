@@ -505,14 +505,25 @@ async function loadDevicesForUser(
 async function loadDevicesForRefresh(
   supabase: ServiceClient,
 ): Promise<DeviceRow[] | { errorCode: string }> {
-  const { data, error } = await supabase
-    .from("device_tokens")
-    .select(DEVICE_SELECT)
-    .or(
-      "push_to_start_token.not.is.null,activity_push_token.not.is.null,retiring_activity_push_token.not.is.null",
-    );
-  if (error) return { errorCode: postgrestErrorCodeForLog(error.code) };
-  return (data ?? []) as DeviceRow[];
+  const devices: DeviceRow[] = [];
+  let cursor: string | undefined;
+  while (true) {
+    let query = supabase
+      .from("device_tokens")
+      .select(DEVICE_SELECT)
+      .or(
+        "push_to_start_token.not.is.null,activity_push_token.not.is.null,retiring_activity_push_token.not.is.null",
+      )
+      .order("token", { ascending: true });
+    if (cursor !== undefined) query = query.gt("token", cursor);
+    const { data, error } = await query;
+    if (error) return { errorCode: postgrestErrorCodeForLog(error.code) };
+    const page = (data ?? []) as DeviceRow[];
+    // The Data API may cap a page below any requested size.
+    if (!page.length) return devices;
+    devices.push(...page);
+    cursor = page[page.length - 1].token;
+  }
 }
 
 function summarize(results: DeviceSendResult[]): Response {
