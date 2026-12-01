@@ -311,3 +311,30 @@ it('ignores a rejected stale list read after mint', async () => {
   await Promise.resolve()
   expect(alert()).toBeUndefined()
 })
+
+it.each([false, true])('ignores an initial list failure during mint (refresh fails: %s)', async refreshFails => {
+  mockFrom()
+  const initial = deferred<ListResult>()
+  lists.push(initial)
+  render()
+  hooks.effect!()
+
+  const minted = deferred<{ data: string; error: null }>()
+  db.rpc.mockReturnValueOnce(minted.promise)
+  const pending = keyHandlers().mint()
+  initial.reject(new Error('stale list failed'))
+  await Promise.resolve()
+  expect(alert()).toBeUndefined()
+
+  const refresh = deferred<ListResult>()
+  lists.push(refresh)
+  minted.resolve({ data: 'placeholder', error: null })
+  await vi.waitFor(() => expect(db.from).toHaveBeenCalledTimes(2))
+  if (refreshFails) refresh.reject(new Error('refresh failed'))
+  else refresh.resolve({ data: [key], error: null })
+  await pending
+
+  expect(render().find(node => node.props['aria-label'] === 'New agent token')!.props.value).toBe('placeholder')
+  expect(names()).toEqual(refreshFails ? [] : ['Cursor'])
+  expect(alert()).toBe(refreshFails ? 'refresh failed' : undefined)
+})
