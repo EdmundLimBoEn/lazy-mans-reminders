@@ -369,8 +369,12 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
 
   async function signOut() {
     setError('')
-    const { error: signOutError } = await supabase.auth.signOut()
-    if (signOutError) setError(signOutError.message)
+    try {
+      const { error: signOutError } = await supabase.auth.signOut()
+      if (signOutError) setError(signOutError.message)
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
+    }
   }
 
   async function downloadMyData() {
