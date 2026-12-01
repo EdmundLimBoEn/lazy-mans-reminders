@@ -329,8 +329,9 @@ it.each([
     const update = vi.fn(() => query)
     db.from.mockReturnValueOnce({ update })
     await render().form.onSubmit({ preventDefault() {} })
-    expect(update).toHaveBeenCalledWith({
-      text: id === 'routine-text' ? value : future.text,
+    if (id === 'routine-text') expect(update).toHaveBeenCalledWith({ text: value })
+    else if (id === 'routine-repeat' && value === 'days') expect(update).not.toHaveBeenCalled()
+    else expect(update).toHaveBeenCalledWith({
       interval_days: interval, start_date: start,
       local_time: id === 'routine-time' ? value : future.local_time,
       timezone: id === 'routine-zone' ? value : future.timezone,
@@ -462,6 +463,38 @@ it('preserves an acknowledged rename when refresh fails and the next edit change
   expect(stored.local_time).toBe('20:30')
   expect(fetch).toHaveBeenCalledTimes(4)
   expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get('select')).toBe('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at')
+})
+
+it('keeps a remote rename when saving only the time in an open editor', async () => {
+  let stored = { ...routine, local_time: '19:00:00' }
+  const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'PATCH') {
+      stored = { ...stored, ...JSON.parse(String(init.body)) }
+      return Response.json(stored)
+    }
+    return Response.json([stored])
+  })
+  const client = new PostgrestClient('https://example.test', { fetch })
+  db.from.mockImplementation(table => client.from(table))
+  await hooks.load!()
+  render().button('Edit').onClick()
+
+  stored = { ...stored, text: 'Remote rename' }
+  await hooks.load!()
+  expect(render().text.value).toBe(routine.text)
+  expect(render().tree.some(node => node.props.children === 'Remote rename')).toBe(true)
+
+  render().change('routine-time', '20:30')
+  await render().form.onSubmit({ preventDefault() {} })
+
+  const patches = fetch.mock.calls.filter(([, init]) => init?.method === 'PATCH')
+  expect(patches).toHaveLength(1)
+  expect(JSON.parse(String(patches[0][1]?.body))).toEqual({
+    interval_days: 7, start_date: routine.start_date, local_time: '20:30', timezone: routine.timezone,
+  })
+  expect(stored).toMatchObject({ text: 'Remote rename', local_time: '20:30' })
+  expect(render().tree.some(node => node.props.children === 'Remote rename')).toBe(true)
+  expect(render().tree.some(node => node.props.children === 'Every Monday at 20:30 · Asia/Singapore')).toBe(true)
 })
 
 it('clears the draft after a successful save and refresh', async () => {
@@ -627,7 +660,7 @@ it.each(['create', 'update'] as const)('preserves edits made during a pending %s
       p_text: 'Submitted draft', p_local_time: '19:00',
     }))
   } else {
-    expect(update).toHaveBeenCalledWith(expect.objectContaining({ text: 'Keep my draft', local_time: '19:00' }))
+    expect(update).toHaveBeenCalledWith({ text: 'Keep my draft' })
   }
   resolve({ error: null })
   await saving
