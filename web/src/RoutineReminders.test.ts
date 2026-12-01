@@ -617,6 +617,24 @@ function mockRead(promise: Promise<ReadResult>) {
   db.from.mockReturnValueOnce({ select: () => ({ eq: () => ({ order: () => promise }) }) })
 }
 
+it.each([false, true])('clears or preserves the editor after deletion (typed during delete: %s)', async typed => {
+  const deletion = deferred<{ error: null }>()
+  const query = { eq: vi.fn() }
+  query.eq.mockReturnValueOnce(query).mockReturnValueOnce(deletion.promise)
+  db.from.mockReturnValueOnce({ delete: () => query })
+  mockRead(Promise.resolve({ data: [], error: null }))
+
+  render().button('Delete routine').onClick()
+  expect(render().submit.disabled).toBe(true)
+  if (typed) render().change('routine-text', 'New draft')
+  deletion.resolve({ error: null })
+
+  await vi.waitFor(() => expect(render().submit.disabled).toBe(false))
+  expect(render().text.value).toBe(typed ? 'New draft' : '')
+  expect(render().submit.children).toBe('Add routine')
+  expect(render().tree.some(node => node.props.children === 'No routines yet.')).toBe(true)
+})
+
 it.each(['create', 'update', 'pause', 'resume', 'delete'])(
   '%s reconciliation survives an older read completing afterward', async operation => {
     if (operation === 'create') {
