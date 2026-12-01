@@ -169,6 +169,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
     readGeneration.current += 1
     setBusy(true)
     setMutationError('')
+    const submittedRevision = draftRevision.current
     try {
       const query = supabase.from('routine_reminders')
       let result
@@ -182,7 +183,10 @@ export function RoutineReminders({ userId }: { userId: string }) {
       const { error } = result
       if (error) setMutationError(error.message)
       else {
-        if (remove && editingId === routine.id) reset()
+        if (remove && editingId === routine.id) {
+          if (draftRevision.current === submittedRevision) reset()
+          else setEditingId(null)
+        }
         await load('Could not update routine')
       }
     } catch (error) {
