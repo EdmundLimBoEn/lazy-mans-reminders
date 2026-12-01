@@ -9,6 +9,18 @@ type EditValues = Pick<Routine, 'text' | 'interval_days' | 'start_date' | 'local
 
 const routineColumns = 'id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at'
 
+function isRoutineRow(data: unknown): data is Routine {
+  return typeof data === 'object' && data !== null &&
+    'id' in data && typeof data.id === 'string' &&
+    'text' in data && typeof data.text === 'string' &&
+    'interval_days' in data && typeof data.interval_days === 'number' &&
+    'start_date' in data && typeof data.start_date === 'string' &&
+    'local_time' in data && typeof data.local_time === 'string' &&
+    'timezone' in data && typeof data.timezone === 'string' &&
+    'enabled' in data && typeof data.enabled === 'boolean' &&
+    'next_run_at' in data && typeof data.next_run_at === 'string'
+}
+
 function formatNextRun(routine: Routine) {
   try {
     return new Date(routine.next_run_at).toLocaleString(undefined, { timeZone: routine.timezone })
@@ -178,7 +190,8 @@ export function RoutineReminders({ userId }: { userId: string }) {
       if (error) setMutationError(error.message)
       else {
         if (editingId) editStart.current = values
-        if (data) setRoutines(current => {
+        // Older create RPCs return only the ID; the list read supplies the row.
+        if (isRoutineRow(data)) setRoutines(current => {
           if (editingId || current.some(row => row.id === data.id)) {
             return current.map(row => row.id === data.id ? data : row)
           }
