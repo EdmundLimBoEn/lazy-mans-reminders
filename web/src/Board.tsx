@@ -115,38 +115,43 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     }
 
     const revision = prefsRevision.current
-    const [{ data, error: fetchError }, prefsResult] = await Promise.all([
-      supabase
-        .from('reminders')
-        .select('id, user_id, text, sort_order, is_done, created_at')
-        .eq('user_id', session.user.id)
-        .order('is_done')
-        .order('sort_order')
-        .order('created_at'),
-      supabase
-        .from('lock_screen_prefs')
-        .select('max_lines')
-        .eq('user_id', session.user.id)
-        .maybeSingle(),
-    ])
-    if (sequence !== loadSequence.current) return
-    if (fetchError) setError(fetchError.message)
-    else {
-      const refreshed = data ?? []
-      appliedRead.current = sequence
-      setReminders(refreshed)
-      if (submittedDraft.current && refreshed.some(item => item.id === submittedDraft.current?.id)) {
-        submittedDraft.current = null
-        setText('')
-        setError('')
+    try {
+      const [{ data, error: fetchError }, prefsResult] = await Promise.all([
+        supabase
+          .from('reminders')
+          .select('id, user_id, text, sort_order, is_done, created_at')
+          .eq('user_id', session.user.id)
+          .order('is_done')
+          .order('sort_order')
+          .order('created_at'),
+        supabase
+          .from('lock_screen_prefs')
+          .select('max_lines')
+          .eq('user_id', session.user.id)
+          .maybeSingle(),
+      ])
+      if (sequence !== loadSequence.current) return
+      if (fetchError) setError(fetchError.message)
+      else {
+        const refreshed = data ?? []
+        appliedRead.current = sequence
+        setReminders(refreshed)
+        if (submittedDraft.current && refreshed.some(item => item.id === submittedDraft.current?.id)) {
+          submittedDraft.current = null
+          setText('')
+          setError('')
+        }
+        setEditingId(current => refreshed.some(item => item.id === current) ? current : null)
       }
-      setEditingId(current => refreshed.some(item => item.id === current) ? current : null)
+      const synced = prefsResult.data?.max_lines
+      if (revision === prefsRevision.current && typeof synced === 'number' && synced >= 1) {
+        setMaxLines(effectiveMaximum(synced))
+      }
+    } catch (error) {
+      if (sequence === loadSequence.current) setError(agentKeyErrorMessage(error))
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false)
     }
-    const synced = prefsResult.data?.max_lines
-    if (revision === prefsRevision.current && typeof synced === 'number' && synced >= 1) {
-      setMaxLines(effectiveMaximum(synced))
-    }
-    setLoading(false)
   }, [session.user.id])
 
   useEffect(() => {

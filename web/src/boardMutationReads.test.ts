@@ -72,6 +72,7 @@ type Result = { data: Row[]; error: null } | { data: null; error: { message: str
 const readScope = vi.fn()
 let stored: Row[]
 let reads: ReturnType<typeof deferred<Result>>[]
+let prefsReads: ReturnType<typeof deferred<{ data: { max_lines: number }; error: null }>>[]
 let write: ReturnType<typeof deferred<{ error: { message: string; details?: string } | null }>>
 
 beforeEach(async () => {
@@ -83,15 +84,16 @@ beforeEach(async () => {
   hooks.states = []
   stored = [{ ...original }]
   reads = []
+  prefsReads = []
   write = deferred()
   db.rpc.mockResolvedValue({ error: null })
   db.from.mockImplementation((table: string) => {
     const query = {
       select: () => query, eq: (column: string, value: string) => { readScope(table, column, value); return query }, order: () => query,
-      maybeSingle: async () => ({ data: { max_lines: 6 }, error: null }),
-      then: (resolve: (result: Result) => void) => {
+      maybeSingle: async () => prefsReads.shift()?.promise ?? { data: { max_lines: 6 }, error: null },
+      then: (resolve: (result: Result) => void, reject: (reason: unknown) => void) => {
         const pending = reads.shift()
-        return (pending ? pending.promise : Promise.resolve({ data: stored.map(row => ({ ...row })), error: null })).then(resolve)
+        return (pending ? pending.promise : Promise.resolve({ data: stored.map(row => ({ ...row })), error: null })).then(resolve, reject)
       },
       update: (changes: unknown) => { db.update(changes); return mutation },
       delete: () => { db.delete(); return mutation },
@@ -772,6 +774,48 @@ it.each(['empty', 'error', 'populated'] as const)('gates the empty board copy on
   expect(hasCopy('Nothing to remember.')).toBe(outcome === 'empty')
   expect(hasCopy('offline')).toBe(outcome === 'error')
   expect(displayed()).toEqual(outcome === 'populated' ? ['Original'] : [])
+})
+
+it.each(['reminders', 'lock_screen_prefs'] as const)('clears first-load loading when %s rejects', async table => {
+  hooks.states = []
+  const reminder = deferred<Result>()
+  const prefs = deferred<{ data: { max_lines: number }; error: null }>()
+  if (table === 'reminders') reads.push(reminder)
+  else prefsReads.push(prefs)
+  const pending = table === 'reminders' ? reminder : prefs
+  db.channel.mockReturnValue({ on: vi.fn().mockReturnThis(), subscribe: vi.fn().mockReturnThis() })
+  expect(hasCopy('Loading your board…')).toBe(true)
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    await vi.waitFor(() => expect(reads.length + prefsReads.length).toBe(0))
+    pending.reject(new Error('Offline read'))
+    await vi.waitFor(() => expect(hasCopy('Offline read')).toBe(true))
+    expect(hasCopy('Loading your board…')).toBe(false)
+  } finally {
+    if (typeof cleanup === 'function') cleanup()
+  }
+})
+
+it('ignores an older background read rejection after a newer successful read', async () => {
+  hooks.states = []
+  const pending = deferred<Result>()
+  reads.push(pending)
+  db.channel.mockReturnValue({ on: vi.fn().mockReturnThis(), subscribe: vi.fn().mockReturnThis() })
+  render()
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    await vi.waitFor(() => expect(reads).toHaveLength(0))
+    stored = [{ ...original, text: 'Newer board' }]
+    await hooks.load!()
+    expect(displayed()).toEqual(['Newer board'])
+    pending.reject(new Error('Stale read'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(displayed()).toEqual(['Newer board'])
+    expect(hasCopy('Loading your board…')).toBe(false)
+    expect(hasCopy('Stale read')).toBe(false)
+  } finally {
+    if (typeof cleanup === 'function') cleanup()
+  }
 })
 
 it('requests a server append at the integer position boundary', async () => {
