@@ -1,4 +1,5 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { deliverWithRetries } from "./push_helpers.ts";
 
 const originalServe = Deno.serve;
 const { sendOnce } = await (async () => {
@@ -61,3 +62,60 @@ for (
     assertEquals(logged, [["APNs rejected push", 410, expected]]);
   });
 }
+
+Deno.test("APNs transport rejects redirects and preserves uncertain delivery", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: (RequestInit | undefined)[] = [];
+  let prunes = 0;
+  try {
+    globalThis.fetch = (_url, init) => {
+      requests.push(init);
+      return Promise.reject(new TypeError("Redirect disallowed"));
+    };
+    const result = await deliverWithRetries({
+      headers: {},
+      stopOnUncertainDelivery: true,
+      send: (headers) =>
+        sendOnce({
+          assertCurrent: () => {},
+          host: "https://apns.invalid",
+          token: "test-token",
+          headers,
+          body: "{}",
+        }),
+      nextJwt: () => Promise.reject(new Error("Unexpected JWT refresh")),
+      onExpiredJwt: () => {},
+      onPrune: () => {
+        prunes++;
+        return Promise.resolve("pruned");
+      },
+      sleep: () => Promise.reject(new Error("Unexpected retry")),
+    });
+    assertEquals(requests.length, 1);
+    assertEquals(requests[0]?.redirect, "error");
+    assertEquals(result, "retryable");
+    assertEquals(prunes, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("APNs direct 200 remains sent", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = () =>
+      Promise.resolve(new Response(null, { status: 200 }));
+    assertEquals(
+      await sendOnce({
+        assertCurrent: () => {},
+        host: "https://apns.invalid",
+        token: "test-token",
+        headers: {},
+        body: "{}",
+      }),
+      { kind: "sent" },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

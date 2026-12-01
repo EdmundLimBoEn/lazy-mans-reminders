@@ -243,6 +243,7 @@ export async function sendOnce(input: {
   try {
     const response = await fetch(`${input.host}/3/device/${input.token}`, {
       method: "POST",
+      redirect: "error",
       headers: input.headers,
       body: input.body,
       signal: AbortSignal.timeout(APNS_REQUEST_TIMEOUT_MS),
