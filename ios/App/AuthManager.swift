@@ -42,6 +42,7 @@ final class AuthManager: ObservableObject {
     @Published private(set) var session: Session? {
         willSet { isSharedSessionReady = false }
         didSet {
+            loginContext.reconcile(accessToken: session?.accessToken)
             appleCredentialMonitor.update(
                 user: session?.user,
                 sessionID: session.flatMap { AppleCredentialMonitor.sessionID(accessToken: $0.accessToken) },
@@ -58,7 +59,7 @@ final class AuthManager: ObservableObject {
 
     private let appleCredentialMonitor = AppleCredentialMonitor()
     private let authSessionGate = AuthSessionGate()
-    private var knownLogin: AppleCredentialMonitor.LoginContext?
+    private lazy var loginContext = AppleCredentialMonitor.LoginContextStore()
     private var authStateRegistration: (any AuthStateChangeListenerRegistration)?
     private var credentialObservers: Set<AnyCancellable> = []
     private var isEndingSession = false
@@ -299,12 +300,11 @@ final class AuthManager: ObservableObject {
 
     private func loginProvider(for session: Session?) -> String? {
         guard let session else { return nil }
-        return knownLogin?.provider(accessToken: session.accessToken)
+        return loginContext.provider(accessToken: session.accessToken)
     }
 
     private func installSession(_ nextSession: Session, loginProvider: String) {
-        knownLogin = AppleCredentialMonitor.LoginContext(accessToken: nextSession.accessToken,
-                                                        provider: loginProvider)
+        loginContext.record(accessToken: nextSession.accessToken, provider: loginProvider)
         session = nextSession
     }
 
@@ -349,7 +349,6 @@ final class AuthManager: ObservableObject {
             removeDeviceToken: { try await self.removeDeviceToken() },
             signOutSDK: { try? await self.client.auth.signOut() },
             clearPublishedSession: {
-                self.knownLogin = nil
                 self.session = nil
                 self.notice = nil
             },
