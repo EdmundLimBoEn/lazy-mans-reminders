@@ -103,6 +103,43 @@ Deno.test("transient push failures exhaust the bounded retry budget", async () =
   assertEquals(waits, [200, 400]);
 });
 
+Deno.test("retryable APNs statuses never prune on conflicting body reasons", async () => {
+  const cases = [
+    { status: 429, reason: "BadDeviceToken" },
+    { status: 503, reason: "BadDeviceToken" },
+    { status: 500, reason: "Unregistered" },
+    { status: 599, reason: "DeviceTokenNotForTopic" },
+  ];
+
+  for (const { status, reason } of cases) {
+    let attempts = 0;
+    let pruned = 0;
+    const result = await deliverWithRetries({
+      headers: {},
+      send: () => {
+        attempts++;
+        return Promise.resolve(classifyApnsResponse(
+          status,
+          JSON.stringify({ reason }),
+        ));
+      },
+      nextJwt: () => {
+        throw new Error("Must not refresh JWT");
+      },
+      onExpiredJwt: () => {},
+      onPrune: () => {
+        pruned++;
+        return Promise.resolve("pruned");
+      },
+      sleep: () => Promise.resolve(),
+    });
+    const label = `${status} ${reason}`;
+    assertEquals(pruned, 0, label);
+    assertEquals(result, "retryable", label);
+    assertEquals(attempts, 3, label);
+  }
+});
+
 Deno.test("base64url encodes without padding and uses URL-safe alphabet", () => {
   // "??>" base64 is "Pz4=" — should strip padding and keep URL-safe chars.
   assertEquals(base64url("?>"), "Pz4");

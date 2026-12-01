@@ -236,6 +236,9 @@ export function classifyApnsResponse(
       status, reason,
     };
   }
+  if (status === 429 || status >= 500) {
+    return { kind: "retryable", status, reason };
+  }
   if (status === 410 || PRUNE_REASONS.has(reason)) {
     let invalidatedAtMs: number | undefined;
     if (status === 410) {
@@ -251,9 +254,6 @@ export function classifyApnsResponse(
       kind: "prune", status, reason,
       ...(invalidatedAtMs === undefined ? {} : { invalidatedAtMs }),
     };
-  }
-  if (status === 429 || status >= 500) {
-    return { kind: "retryable", status, reason };
   }
   return { kind: "permanent", status, reason };
 }
