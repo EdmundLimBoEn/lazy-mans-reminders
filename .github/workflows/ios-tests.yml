@@ -26,9 +26,31 @@ jobs:
     name: Third-party sign-in flags off
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      run-ios: ${{ steps.changes.outputs.run-ios }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect iOS-related changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$EVENT_NAME" != pull_request ]]; then
+            echo 'run-ios=true' >> "$GITHUB_OUTPUT"
+          else
+            # The PR checkout is the merge commit; its base parent is available at depth 2.
+            changed=$(git diff --name-only --no-renames "$BASE_SHA" HEAD -- ios/ scripts/ .github/workflows/)
+            if [[ -n "$changed" ]]; then
+              echo 'run-ios=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'run-ios=false' >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
       - name: Fail if Grok or ChatGPT sign-in would ship enabled
         run: python3 scripts/check-third-party-sign-in-flags.py
@@ -36,6 +58,8 @@ jobs:
   test:
     name: Simulator unit tests
     needs: sign-in-flags
+    # A skipped job reports success, unlike an entirely path-filtered workflow.
+    if: needs.sign-in-flags.outputs.run-ios == 'true'
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
