@@ -345,64 +345,74 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     const generation = exportGeneration.current
     setExporting(true)
     setError('')
-    const [{ data: reminderRows, error: reminderError }, { data: prefs, error: prefsError }, { data: keys, error: keyError }, { data: routines, error: routineError }] =
-      await Promise.all([
-        (async () => {
-          const rows: AccountExportReminder[] = []
-          const pageSize = 1000
-          let lastId: string | undefined
-          while (true) {
-            let query = supabase
-              .from('reminders')
-              .select('id, text, sort_order, is_done, created_at')
-              .eq('user_id', session.user.id)
-              .order('id', { ascending: true })
-              .limit(pageSize)
-            // A deletion in an earlier page must not shift the next page past an unread row.
-            if (lastId !== undefined) query = query.gt('id', lastId)
-            const { data, error } = await query
-            if (generation !== exportGeneration.current) return { data: null, error: null }
-            if (error) return { data: null, error }
-            if (!data?.length) return { data: rows, error: null }
-            rows.push(...data)
-            lastId = data[data.length - 1].id
-            // Continue until empty: the API may cap pages below pageSize.
-          }
-        })(),
-        supabase
-          .from('lock_screen_prefs')
-          .select('max_lines')
-          .eq('user_id', session.user.id)
-          .maybeSingle(),
-        supabase
-          .from('agent_token_clients')
-          .select('id, name, created_at, last_used_at')
-          .eq('user_id', session.user.id)
-          .is('revoked_at', null),
-        supabase.from('routine_reminders').select('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at').eq('user_id', session.user.id),
-      ])
-    if (generation !== exportGeneration.current) return
-    if (reminderError || prefsError || keyError || routineError) {
-      setError(reminderError?.message ?? prefsError?.message ?? keyError?.message ?? routineError?.message ?? 'Could not export your data.')
-      setExporting(false)
-      return
+    let pendingUrl: string | undefined
+    try {
+      const [{ data: reminderRows, error: reminderError }, { data: prefs, error: prefsError }, { data: keys, error: keyError }, { data: routines, error: routineError }] =
+        await Promise.all([
+          (async () => {
+            const rows: AccountExportReminder[] = []
+            const pageSize = 1000
+            let lastId: string | undefined
+            while (true) {
+              let query = supabase
+                .from('reminders')
+                .select('id, text, sort_order, is_done, created_at')
+                .eq('user_id', session.user.id)
+                .order('id', { ascending: true })
+                .limit(pageSize)
+              // A deletion in an earlier page must not shift the next page past an unread row.
+              if (lastId !== undefined) query = query.gt('id', lastId)
+              const { data, error } = await query
+              if (generation !== exportGeneration.current) return { data: null, error: null }
+              if (error) return { data: null, error }
+              if (!data?.length) return { data: rows, error: null }
+              rows.push(...data)
+              lastId = data[data.length - 1].id
+              // Continue until empty: the API may cap pages below pageSize.
+            }
+          })(),
+          supabase
+            .from('lock_screen_prefs')
+            .select('max_lines')
+            .eq('user_id', session.user.id)
+            .maybeSingle(),
+          supabase
+            .from('agent_token_clients')
+            .select('id, name, created_at, last_used_at')
+            .eq('user_id', session.user.id)
+            .is('revoked_at', null),
+          supabase.from('routine_reminders').select('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at').eq('user_id', session.user.id),
+        ])
+      if (generation !== exportGeneration.current) return
+      if (reminderError || prefsError || keyError || routineError) {
+        setError(reminderError?.message ?? prefsError?.message ?? keyError?.message ?? routineError?.message ?? 'Could not export your data.')
+        return
+      }
+      const payload = buildAccountExport({
+        email: session.user.email ?? null,
+        userId: session.user.id,
+        maxLines: typeof prefs?.max_lines === 'number' ? prefs.max_lines : maxLines,
+        reminders: (reminderRows ?? []) as AccountExportReminder[],
+        routines: routines ?? [],
+        agentKeys: (keys ?? []) as AccountExportAgentKey[],
+      })
+      const blob = new Blob([serializeAccountExport(payload)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      pendingUrl = url
+      const link = document.createElement('a')
+      link.href = url
+      link.download = accountExportFilename()
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+      pendingUrl = undefined
+    } catch (error) {
+      if (generation === exportGeneration.current) {
+        setError(error instanceof Error ? error.message : 'Could not export your data.')
+      }
+    } finally {
+      if (generation === exportGeneration.current) setExporting(false)
+      if (pendingUrl !== undefined) URL.revokeObjectURL(pendingUrl)
     }
-    const payload = buildAccountExport({
-      email: session.user.email ?? null,
-      userId: session.user.id,
-      maxLines: typeof prefs?.max_lines === 'number' ? prefs.max_lines : maxLines,
-      reminders: (reminderRows ?? []) as AccountExportReminder[],
-      routines: routines ?? [],
-      agentKeys: (keys ?? []) as AccountExportAgentKey[],
-    })
-    const blob = new Blob([serializeAccountExport(payload)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = accountExportFilename()
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 0)
-    setExporting(false)
   }
 
   async function deleteAccount() {

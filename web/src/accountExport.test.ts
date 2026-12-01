@@ -92,6 +92,7 @@ let preferences: Result | Promise<Result>
 let reminderRows: AccountExportReminder[]
 let reminderCap: number
 let reminderFailurePage: number | undefined
+let reminderRejectionPage: number | undefined
 let afterReminderRead: (() => void) | undefined
 const reminderRequests: { after?: string; from: number; to: number; order?: string; userId?: string; columns?: string }[] = []
 const click = vi.fn(() => {
@@ -116,6 +117,7 @@ beforeEach(() => {
   reminderRows = []
   reminderCap = 1000
   reminderFailurePage = undefined
+  reminderRejectionPage = undefined
   reminderRequests.length = 0
   afterReminderRead = undefined
   vi.stubGlobal('window', { location: { pathname: '/' }, clearTimeout })
@@ -131,6 +133,7 @@ beforeEach(() => {
       let limit = reminderCap
       const read = (from = 0, to = limit - 1) => {
         reminderRequests.push({ after, from, to, order, userId, columns })
+        if (reminderRequests.length === reminderRejectionPage) return Promise.reject(new Error('Reminder page rejected'))
         const filtered = reminderRows.filter(row => after === undefined || row.id > after)
         const rows = order === 'id' ? [...filtered].sort((a, b) => a.id.localeCompare(b.id)) : filtered
         const result = reminderRequests.length === reminderFailurePage
@@ -146,7 +149,7 @@ beforeEach(() => {
         range: read,
         gt: (column: string, value: string) => { expect(column).toBe('id'); after = value; return query },
         limit: (value: number) => { limit = value; return query },
-        then: (resolve: (result: Result) => unknown) => read().then(resolve),
+        then: (resolve: (result: Result) => unknown, reject: (error: unknown) => unknown) => read().then(resolve, reject),
       }
       return query
     }
@@ -249,6 +252,39 @@ it('does not download partial reminders when a later page fails and allows retry
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
   const payload = JSON.parse(await createObjectURL.mock.calls[0][0].text())
   expect(payload.reminders).toEqual([...reminderRows].reverse())
+})
+
+it.each(['rejected reminder page', 'URL creation failure'])('recovers from a %s and exports all reminders on retry', async (failure) => {
+  reminderRows = reminders(1001)
+  if (failure === 'rejected reminder page') reminderRejectionPage = 2
+  else createObjectURL.mockImplementationOnce(() => { throw new Error('URL creation failed') })
+
+  render('A').click('Download my data')
+  await vi.waitFor(() => expect(render('A').download?.disabled).toBe(false))
+  expect(render('A').text).toContain(failure === 'rejected reminder page' ? 'Reminder page rejected' : 'URL creation failed')
+  expect(click).not.toHaveBeenCalled()
+  expect(createElement).not.toHaveBeenCalled()
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+
+  reminderRejectionPage = undefined
+  render('A').click('Download my data')
+  await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
+  expect(render('A').download?.disabled).toBe(false)
+  const payload = JSON.parse(await createObjectURL.mock.calls.at(-1)![0].text())
+  expect(payload.reminders).toEqual([...reminderRows].reverse())
+  expect(payload.account.user_id).toBe('A')
+  expect(payload.lock_screen.max_lines).toBe(7)
+  await settleExport()
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:export')
+})
+
+it('releases the object URL if preparing the download fails', async () => {
+  createElement.mockImplementationOnce(() => { throw new Error('Download element failed') })
+  render('A').click('Download my data')
+  await vi.waitFor(() => expect(render('A').download?.disabled).toBe(false))
+  expect(render('A').text).toContain('Download element failed')
+  expect(click).not.toHaveBeenCalled()
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export')
 })
 
 it.each(['r00000', 'r00999'])('does not skip untouched reminders when fetched reminder %s is deleted between pages', async (deletedId) => {
