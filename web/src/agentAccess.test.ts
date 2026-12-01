@@ -244,13 +244,47 @@ it('ignores overlapping mint and revoke submissions through the list refresh', a
   expect(db.rpc).toHaveBeenCalledTimes(3)
 })
 
+it('shows a committed key when the mint response is lost after the initial list finishes', async () => {
+  const committed: ListResult['data'] = []
+  db.from.mockImplementation(() => {
+    const query = {
+      select: () => query,
+      eq: () => query,
+      is: () => query,
+      order: async () => ({ data: [...committed], error: null }),
+    }
+    return query
+  })
+  render()
+  hooks.effect!()
+  await Promise.resolve()
+  expect(names()).toEqual([])
+  expect(db.from).toHaveBeenCalledTimes(1)
+
+  db.rpc.mockImplementationOnce(async () => {
+    committed.push(key)
+    throw new Error('mint response lost')
+  })
+  await keyHandlers().mint()
+
+  expect(names()).toEqual([key.name])
+  const revoke = render().find(node => node.props.children === 'Revoke')
+  expect(revoke?.props.onClick).toBeDefined()
+  expect(revoke?.props.disabled).toBe(false)
+  expect(alert()).toBe('mint response lost')
+  expect(render().find(node => node.props.id === 'agent-key-name')?.props.value).toBe(key.name)
+  expect(render().find(node => node.props['aria-label'] === 'New agent token')).toBeUndefined()
+  expect(db.from).toHaveBeenCalledTimes(2)
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('mint_agent_token', { p_name: key.name })
+})
+
 it('allows mint retry after a rejected request', async () => {
   mockFrom()
   const { mint } = keyHandlers()
   db.rpc.mockRejectedValueOnce(new Error('failed'))
   await expect(mint()).resolves.toBeUndefined()
   expect(alert()).toBe('failed')
-  expect(db.from).not.toHaveBeenCalled()
+  expect(db.from).toHaveBeenCalledTimes(1)
   expect(createButton().disabled).toBe(false)
   db.rpc.mockResolvedValueOnce({ data: 'placeholder', error: null })
   await mint()
