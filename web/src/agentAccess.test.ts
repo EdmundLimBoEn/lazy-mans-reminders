@@ -106,6 +106,54 @@ it('ignores a stale list read after mint', async () => {
   expect(names()).toEqual(['Cursor'])
 })
 
+it.each([false, true])('restores existing keys after a failed mint supersedes the initial list (rejects: %s)', async rejects => {
+  mockFrom()
+  const initial = deferred<ListResult>()
+  const refresh = deferred<ListResult>()
+  lists.push(initial, refresh)
+  render()
+  hooks.effect!()
+
+  render().find(node => node.props.id === 'agent-key-name')!.props.onChange!({ target: { value: 'Desktop' } })
+  const response = deferred<{ data: null; error: { message: string } }>()
+  db.rpc.mockReturnValueOnce(response.promise)
+  const pending = render().find(node => node.props.className?.includes('agent-key-form'))!.props.onSubmit!({ preventDefault() {} })
+  if (rejects) response.reject(new Error('mint failed'))
+  else response.resolve({ data: null, error: { message: 'mint failed' } })
+  await Promise.resolve()
+  initial.resolve({ data: [key], error: null })
+  refresh.resolve({ data: [key], error: null })
+  await pending
+
+  expect(db.from).toHaveBeenCalledTimes(2)
+  expect(names()).toEqual([key.name])
+  const tree = render()
+  expect(tree.find(node => node.props.children === 'Revoke')?.props.disabled).toBe(false)
+  expect(tree.find(node => node.props['aria-label'] === 'New agent token')).toBeUndefined()
+  expect(alert()).toBe('mint failed')
+  expect(db.rpc).toHaveBeenCalledExactlyOnceWith('mint_agent_token', { p_name: 'Desktop' })
+})
+
+it('preserves the mint error when the recovery list read fails', async () => {
+  mockFrom()
+  const initial = deferred<ListResult>()
+  const refresh = deferred<ListResult>()
+  lists.push(initial, refresh)
+  render()
+  hooks.effect!()
+  db.rpc.mockResolvedValueOnce({ data: null, error: { message: 'mint failed' } })
+  const pending = keyHandlers().mint()
+  await Promise.resolve()
+  initial.resolve({ data: [key], error: null })
+  refresh.reject(new Error('refresh failed'))
+  await pending
+
+  expect(db.from).toHaveBeenCalledTimes(2)
+  expect(alert()).toBe('mint failed')
+  expect(createButton().disabled).toBe(false)
+  expect(db.rpc).toHaveBeenCalledTimes(1)
+})
+
 function keyHandlers() {
   render().find(node => node.props.id === 'agent-key-name')!.props.onChange!({ target: { value: 'Cursor' } })
   const tree = render()
@@ -202,6 +250,7 @@ it('allows mint retry after a rejected request', async () => {
   db.rpc.mockRejectedValueOnce(new Error('failed'))
   await expect(mint()).resolves.toBeUndefined()
   expect(alert()).toBe('failed')
+  expect(db.from).not.toHaveBeenCalled()
   expect(createButton().disabled).toBe(false)
   db.rpc.mockResolvedValueOnce({ data: 'placeholder', error: null })
   await mint()
