@@ -173,26 +173,35 @@ final class AppleCredentialMonitorTests: XCTestCase {
     }
 
     private final class FailingStorage: AuthLocalStorage, @unchecked Sendable {
-        var data: Data?
+        private let primaryKey: String
+        private var values: [String: Data] = [:]
+        var data: Data? {
+            get { values[primaryKey] }
+            set { values[primaryKey] = newValue }
+        }
         var failReads = false
         var failWrites = false
         var failRemovals = false
         var removals = 0
 
+        init(key: String = "lmr-interactive-login-context") {
+            primaryKey = key
+        }
+
         func retrieve(key: String) throws -> Data? {
             if failReads { throw URLError(.resourceUnavailable) }
-            return data
+            return values[key]
         }
 
         func store(key: String, value: Data) throws {
             if failWrites { throw URLError(.resourceUnavailable) }
-            data = value
+            values[key] = value
         }
 
         func remove(key: String) throws {
             removals += 1
             if failRemovals { throw URLError(.resourceUnavailable) }
-            data = nil
+            values.removeValue(forKey: key)
         }
     }
 
@@ -218,13 +227,15 @@ final class AppleCredentialMonitorTests: XCTestCase {
 
     func testUnavailableSDKSessionRetriesAfterUnlockAndResumesLinkedAppleMonitoring() async throws {
         let storage = FailingStorage()
-        let sdkStorage = FailingStorage()
+        // The SDK also probes and removes legacy keys during session migration.
+        let sdkStorage = FailingStorage(key: "sb-restore-test-auth-token")
         let token = try accessToken(sessionID: sessionID)
         let account = linkedAccount()
         let session = Session(accessToken: token, tokenType: "bearer", expiresIn: 3600,
                               expiresAt: Date().timeIntervalSince1970 + 3600,
                               refreshToken: "fixture-refresh", user: account)
         sdkStorage.data = try JSONEncoder().encode(session)
+        XCTAssertNil(try sdkStorage.retrieve(key: "supabase.session"))
         AppleCredentialMonitor.LoginContextStore(storage: storage).record(accessToken: token, provider: "apple")
         storage.failReads = true
         sdkStorage.failReads = true
@@ -234,6 +245,7 @@ final class AppleCredentialMonitorTests: XCTestCase {
                                        authFetch: { _ in throw URLError(.notConnectedToInternet) })
         let unavailable = await client.restoreSession()
         XCTAssertNil(unavailable)
+        XCTAssertNil(client.auth.currentSession)
         restored.reconcile(accessToken: unavailable?.accessToken)
         XCTAssertEqual(storage.removals, 0)
 
@@ -241,6 +253,7 @@ final class AppleCredentialMonitorTests: XCTestCase {
         storage.failReads = false
         let unlockAttempt = await client.restoreSession()
         XCTAssertNil(unlockAttempt)
+        XCTAssertNil(client.auth.currentSession)
         restored.reconcile(accessToken: unlockAttempt?.accessToken)
         XCTAssertEqual(storage.removals, 0)
         XCTAssertNotNil(storage.data)
@@ -249,6 +262,8 @@ final class AppleCredentialMonitorTests: XCTestCase {
         let recovered = await client.restoreSession()
         let recoveredSession = try XCTUnwrap(recovered)
         XCTAssertEqual(recoveredSession.accessToken, token)
+        XCTAssertEqual(client.auth.currentSession?.accessToken, token)
+        XCTAssertNotNil(sdkStorage.data)
         restored.reconcile(accessToken: recoveredSession.accessToken)
         let monitor = AppleCredentialMonitor { _ in .revoked }
         monitor.update(user: recoveredSession.user, sessionID: sessionID,
