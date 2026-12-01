@@ -27,7 +27,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   const [readError, setReadError] = useState('')
   const [mutationError, setMutationError] = useState('')
   const error = mutationError || readError
-  const [weeklyStartChanged, setWeeklyStartChanged] = useState(false)
+  const [retainWeeklyStart, setRetainWeeklyStart] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const reminderInputRef = useRef<HTMLInputElement>(null)
   const draftRevision = useRef(0)
@@ -117,6 +117,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
     createId.current = null
     setText('')
     setEditingId(null)
+    setRetainWeeklyStart(false)
   }
 
   async function save(event: FormEvent) {
@@ -134,8 +135,8 @@ export function RoutineReminders({ userId }: { userId: string }) {
     try {
       const values = {
         text: text.trim(), interval_days: cadence === 'weekly' ? 7 : Number(days),
-        // Editing a seven-day routine must retain its chosen first firing.
-        start_date: cadence === 'weekly' && (!editingId || weeklyStartChanged) ? weeklyStartDate(weekday, timezone) : startDate,
+        // A draft may still retain its first firing after the original routine is deleted.
+        start_date: cadence === 'weekly' && !retainWeeklyStart ? weeklyStartDate(weekday, timezone) : startDate,
         local_time: time, timezone,
       }
       let result
@@ -202,7 +203,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   function edit(routine: Routine) {
     createId.current = null
     setEditingId(routine.id)
-    setWeeklyStartChanged(false)
+    setRetainWeeklyStart(true)
     setText(routine.text)
     setCadence(routine.interval_days === 7 ? 'weekly' : 'days')
     setWeekday(new Date(`${routine.start_date}T12:00:00`).getDay())
@@ -228,11 +229,11 @@ export function RoutineReminders({ userId }: { userId: string }) {
         <Input ref={reminderInputRef} id="routine-text" value={text} onChange={e => setText(e.target.value)} placeholder="Prepare Tuesday's uniform" maxLength={500} required /></div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="grid gap-2"><Label htmlFor="routine-repeat">Repeat</Label>
-          <select id="routine-repeat" className={selectClass} value={cadence} onChange={e => { setCadence(e.target.value === 'weekly' ? 'weekly' : 'days'); setWeeklyStartChanged(true) }}>
+          <select id="routine-repeat" className={selectClass} value={cadence} onChange={e => { setCadence(e.target.value === 'weekly' ? 'weekly' : 'days'); setRetainWeeklyStart(false) }}>
             <option value="weekly">Every week</option><option value="days">Every N days</option>
           </select></div>
         {cadence === 'weekly' ? <div className="grid gap-2"><Label htmlFor="routine-weekday">Reminder day</Label>
-          <select id="routine-weekday" className={selectClass} value={weekday} onChange={e => { setWeekday(Number(e.target.value)); setWeeklyStartChanged(true) }}>
+          <select id="routine-weekday" className={selectClass} value={weekday} onChange={e => { setWeekday(Number(e.target.value)); setRetainWeeklyStart(false) }}>
             {WEEKDAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}
           </select></div> : <>
           <div className="grid gap-2"><Label htmlFor="routine-days">Number of days</Label>

@@ -340,6 +340,34 @@ it.each([
   }
 })
 
+it.each([
+  ['text only', false, '2026-12-07'],
+  ['changed weekday', true, '2026-11-03'],
+] as const)('keeps the draft schedule after remote deletion (%s)', async (_case, reschedule, start) => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-11-01T12:00:00Z'))
+  try {
+    const future = { ...routine, start_date: '2026-12-07', timezone: 'UTC', next_run_at: '2026-12-07T19:00:00Z' }
+    mockRead(Promise.resolve({ data: [future], error: null }))
+    await hooks.load!()
+    render().button('Edit').onClick()
+    render().change('routine-text', 'Updated text')
+    mockRead(Promise.resolve({ data: [], error: null }))
+    await hooks.load!()
+    expect(render().submit.children).toBe('Add routine')
+    expect(render().text.value).toBe('Updated text')
+    if (reschedule) render().change('routine-weekday', '2')
+    db.rpc.mockResolvedValueOnce({ error: null })
+    mockRead(Promise.resolve({ data: [], error: null }))
+    await render().form.onSubmit({ preventDefault() {} })
+    expect(db.rpc).toHaveBeenCalledWith('create_routine_reminder', expect.objectContaining({
+      p_text: 'Updated text', p_interval_days: 7, p_start_date: start,
+    }))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it.each(['create', 'update', 'pause', 'delete'] as const)('releases busy controls and preserves the draft when %s throws', async (operation) => {
   if (operation === 'create') {
     render().button('Cancel edit').onClick()
