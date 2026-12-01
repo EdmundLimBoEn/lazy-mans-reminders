@@ -2,6 +2,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import type { AgentSession, TokenHash } from './domain'
 import { hashSecret, parsePresentedToken, secretsEqual } from './token'
 
+const LAST_USE_INTERVAL_MS = 60_000
+
 type TokenRow = {
   id: string
   user_id: string
@@ -42,11 +44,15 @@ export async function resolveSession(
   const actual = await hashSecret(presented.secret)
   if (!secretsEqual(expected, actual)) return null
 
+  const now = Date.now()
+  const cutoff = new Date(now - LAST_USE_INTERVAL_MS).toISOString()
   const touch = Promise.resolve(
     supabase
       .from('agent_tokens')
-      .update({ last_used_at: new Date().toISOString() })
+      .update({ last_used_at: new Date(now).toISOString() })
       .eq('id', presented.tokenId)
+      .is('revoked_at', null)
+      .or(`last_used_at.is.null,last_used_at.lte.${cutoff}`)
       .then(() => undefined, () => undefined),
   )
   if (waitUntil) waitUntil(touch)

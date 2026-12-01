@@ -109,6 +109,51 @@ describe('personal token authentication through the OAuth provider', () => {
     }
   })
 
+  it('coalesces last use without caching authentication or revocation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const start = new Date('2026-12-01T12:00:00Z').getTime()
+    vi.setSystemTime(start)
+    const token_hash = await hashSecret('test-secret' as TokenSecret)
+    let lastUsed: string | null = null
+    let revokedAt: string | null = null
+    let writes = 0
+    let lookups = 0
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'PATCH') {
+        lookups++
+        return json(200, { id: tokenId, user_id: tokenId, name: 'Test', token_hash, revoked_at: revokedAt })
+      }
+      const params = new URL(String(input)).searchParams
+      const cutoff = new Date(Date.now() - 60_000).toISOString()
+      expect(params.get('id')).toBe(`eq.${tokenId}`)
+      expect(params.get('revoked_at')).toBe('is.null')
+      expect(params.get('or')).toBe(`(last_used_at.is.null,last_used_at.lte.${cutoff})`)
+      if (!revokedAt && (lastUsed === null || lastUsed <= cutoff)) {
+        lastUsed = JSON.parse(init.body as string).last_used_at
+        writes++
+      }
+      return new Response(null, { status: 204 })
+    })
+    const authenticate = async () => {
+      const response = await request(MCP_HOSTS[0])
+      await Promise.all(background.splice(0))
+      return response.status
+    }
+
+    expect(await Promise.all(Array.from({ length: 4 }, authenticate))).toEqual([200, 200, 200, 200])
+    expect(writes).toBe(1)
+    vi.setSystemTime(start + 59_999)
+    expect(await authenticate()).toBe(200)
+    expect(writes).toBe(1)
+    vi.setSystemTime(start + 60_000)
+    expect(await authenticate()).toBe(200)
+    expect(writes).toBe(2)
+    revokedAt = new Date().toISOString()
+    expect(await authenticate()).toBe(401)
+    expect(writes).toBe(2)
+    expect(lookups).toBe(7)
+  })
+
   it.each(
     MCP_HOSTS.flatMap((host) => ([503, 500, 429, 'network'] as const).map((failure) => [host, failure] as const)),
   )('on %s returns 503 for lookup failure %s, then permits retry', async (host, failure) => {
