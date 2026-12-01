@@ -491,7 +491,9 @@ actor ReminderStore {
     }
 
     /// Keeps the exact server acknowledgement separate from other rows on the board.
-    func createAcknowledged(text: String, userID: UUID? = nil) async throws -> (created: Reminder, board: [Reminder]) {
+    func createAcknowledged(
+        text: String, userID: UUID? = nil, id: UUID? = nil, reconcile: Bool = false
+    ) async throws -> (created: Reminder, board: [Reminder]) {
         guard !isReordering else { throw StoreError.mutationConflict }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -500,7 +502,8 @@ actor ReminderStore {
         guard trimmed.unicodeScalars.count <= 500 else {
             throw StoreError.tooLong
         }
-        if ReminderBoardLimits.isAtCapacity(cached().filter { !$0.isDone }.count) {
+        guard !reconcile || id != nil else { throw StoreError.mutationConflict }
+        if !reconcile && ReminderBoardLimits.isAtCapacity(cached().filter { !$0.isDone }.count) {
             throw StoreError.atCapacity
         }
         // Exclude reorder before authentication or transport can suspend the actor.
@@ -516,13 +519,42 @@ actor ReminderStore {
               userID == nil || userID == ownerID else {
             throw StoreError.signedOut
         }
+        if reconcile, let id {
+            var components = URLComponents(
+                url: supabaseURL.appending(path: "rest/v1/reminders"), resolvingAgainstBaseURL: false
+            )!
+            components.queryItems = [
+                URLQueryItem(name: "select", value: "*"),
+                URLQueryItem(name: "user_id", value: "eq.\(ownerID.uuidString)"),
+                URLQueryItem(name: "id", value: "eq.\(id.uuidString)")
+            ]
+            var lookup = URLRequest(url: components.url!, timeoutInterval: 15)
+            lookup.setValue("ios", forHTTPHeaderField: "x-notepad-client")
+            lookup.setValue(supabaseAnonKey, forHTTPHeaderField: "apikey")
+            lookup.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await requestData(lookup)
+            try requireCurrentIdentity(session, revision: identityRevision)
+            guard let http = response as? HTTPURLResponse else { throw StoreError.invalidResponse }
+            guard 200..<300 ~= http.statusCode else { throw StoreError.requestFailed(http.statusCode) }
+            guard let rows = try? ReminderJSON.decoder.decode([Reminder].self, from: data) else {
+                throw StoreError.invalidResponse
+            }
+            if !rows.isEmpty {
+                let created = try acknowledgedReminder(data, ownerID: ownerID, id: id)
+                return (created: created, board: try cacheAcknowledgedReminder(created))
+            }
+            if ReminderBoardLimits.isAtCapacity(cached().filter { !$0.isDone }.count) {
+                throw StoreError.atCapacity
+            }
+        }
         struct CreateBody: Encodable {
+            let id: UUID?
             let text: String
             let userID: UUID
             let sortOrder: Int
 
             enum CodingKeys: String, CodingKey {
-                case text
+                case id, text
                 case userID = "user_id"
                 case sortOrder = "sort_order"
             }
@@ -535,7 +567,7 @@ actor ReminderStore {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("return=representation", forHTTPHeaderField: "Prefer")
         request.httpBody = try ReminderJSON.encoder.encode(
-            CreateBody(text: trimmed, userID: ownerID, sortOrder: nextOrder)
+            CreateBody(id: id, text: trimmed, userID: ownerID, sortOrder: nextOrder)
         )
         let (responseData, response) = try await requestData(request)
         guard let http = response as? HTTPURLResponse else {
@@ -549,7 +581,7 @@ actor ReminderStore {
         }
 
         try requireCurrentIdentity(session, revision: identityRevision)
-        let created = try acknowledgedReminder(responseData, ownerID: ownerID, text: trimmed, isDone: false)
+        let created = try acknowledgedReminder(responseData, ownerID: ownerID, id: id, text: trimmed, isDone: false)
         return (created: created, board: try cacheAcknowledgedReminder(created))
     }
 
