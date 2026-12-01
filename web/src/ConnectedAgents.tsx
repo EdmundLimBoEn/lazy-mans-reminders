@@ -6,12 +6,13 @@ import { MCP_ORIGIN } from './mcp'
 export function ConnectedAgents({ accessToken }: { accessToken: string }) {
   const [grants, setGrants] = useState<GrantView[] | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [listError, setListError] = useState('')
+  const [revokeError, setRevokeError] = useState('')
   const readGeneration = useRef(0)
 
   const load = useCallback(async () => {
     const generation = ++readGeneration.current
-    setError('')
+    setListError('')
     try {
       const response = await fetch(`${MCP_ORIGIN}/grants`, {
         headers: { Authorization: `Bearer ${accessToken}` },
@@ -20,13 +21,13 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
       if (generation !== readGeneration.current) return
       const parsed = parseGrantList(body)
       if (!response.ok || !parsed) {
-        setError('Could not load connected agents.')
+        setListError('Could not load connected agents.')
         return
       }
-      setError('')
+      setListError('')
       setGrants(parsed)
     } catch {
-      if (generation === readGeneration.current) setError('Could not load connected agents.')
+      if (generation === readGeneration.current) setListError('Could not load connected agents.')
     }
   }, [accessToken])
 
@@ -43,9 +44,8 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
 
   async function revoke(id: string) {
     if (busy) return
-    ++readGeneration.current
     setBusy(true)
-    setError('')
+    setRevokeError('')
     try {
       const response = await fetch(`${MCP_ORIGIN}/grants/revoke`, {
         method: 'POST',
@@ -55,28 +55,28 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
         },
         body: JSON.stringify({ grantId: id }),
       })
-      ++readGeneration.current
       if (!response.ok) {
-        setError('Could not revoke that agent.')
+        setRevokeError('Could not revoke that agent.')
         return
       }
+      ++readGeneration.current
       setGrants(previous => previous?.filter(grant => grant.id !== id) ?? null)
       await currentLoad.current()
     } catch {
-      ++readGeneration.current
-      setError('Could not reach the agent connector.')
+      setRevokeError('Could not reach the agent connector.')
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="connected-agents flex flex-col gap-3" aria-busy={grants === null && !error}>
+    <div className="connected-agents flex flex-col gap-3" aria-busy={grants === null && !listError}>
       <div className="space-y-1">
         <h3 className="text-sm font-medium">Connected agents</h3>
         <p className="text-sm text-muted-foreground">These finished Allow. Revoke ends that agent’s access to your board.</p>
       </div>
-      {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+      {listError && <p className="text-sm text-destructive" role="alert">{listError}</p>}
+      {revokeError && <p className="text-sm text-destructive" role="alert">{revokeError}</p>}
       {grants === null ? null : grants.length === 0 ? (
         <p className="connected-empty rounded-lg border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">No connected agents.</p>
       ) : (
