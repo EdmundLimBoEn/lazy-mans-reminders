@@ -45,8 +45,9 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const editFocusId = useRef<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [readError, setReadError] = useState('')
+  const [prefsReadError, setPrefsReadError] = useState('')
   const [actionError, setActionError] = useState<{ message: string; draftId?: string } | null>(null)
-  const error = readError || actionError?.message || ''
+  const error = readError || prefsReadError || actionError?.message || ''
   function setError(message: string, draftId?: string) {
     setActionError(message ? { message, draftId } : null)
   }
@@ -120,21 +121,34 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     }
 
     const revision = prefsRevision.current
-    try {
-      const [{ data, error: fetchError }, prefsResult] = await Promise.all([
-        supabase
-          .from('reminders')
-          .select('id, user_id, text, sort_order, is_done, created_at')
-          .eq('user_id', session.user.id)
-          .order('is_done')
-          .order('sort_order')
-          .order('created_at'),
-        supabase
+    setPrefsReadError('')
+    void (async () => {
+      try {
+        const prefsResult = await supabase
           .from('lock_screen_prefs')
           .select('max_lines')
           .eq('user_id', session.user.id)
-          .maybeSingle(),
-      ])
+          .maybeSingle()
+        if (sequence !== loadSequence.current || revision !== prefsRevision.current) return
+        const synced = prefsResult.data?.max_lines
+        if (typeof synced === 'number' && synced >= 1) {
+          setMaxLines(effectiveMaximum(synced))
+        }
+      } catch (error) {
+        if (sequence === loadSequence.current && revision === prefsRevision.current) {
+          setPrefsReadError(agentKeyErrorMessage(error))
+        }
+      }
+    })()
+
+    try {
+      const { data, error: fetchError } = await supabase
+        .from('reminders')
+        .select('id, user_id, text, sort_order, is_done, created_at')
+        .eq('user_id', session.user.id)
+        .order('is_done')
+        .order('sort_order')
+        .order('created_at')
       if (sequence !== loadSequence.current) return
       if (fetchError) setReadError(fetchError.message)
       else {
@@ -149,10 +163,6 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
           setActionError(current => current?.draftId === draftId ? null : current)
         }
         setEditingId(current => refreshed.some(item => item.id === current) ? current : null)
-      }
-      const synced = prefsResult.data?.max_lines
-      if (revision === prefsRevision.current && typeof synced === 'number' && synced >= 1) {
-        setMaxLines(effectiveMaximum(synced))
       }
     } catch (error) {
       if (sequence === loadSequence.current) setReadError(agentKeyErrorMessage(error))
@@ -555,7 +565,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
                 type="button"
                 className="absolute top-1.5 right-1.5 text-current hover:text-current"
                 aria-label="Dismiss error"
-                onClick={() => readError ? setReadError('') : setError('')}
+                onClick={() => readError ? setReadError('') : prefsReadError ? setPrefsReadError('') : setError('')}
               >
                 <X aria-hidden="true" />
               </Button>
