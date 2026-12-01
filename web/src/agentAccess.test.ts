@@ -222,6 +222,31 @@ it('surfaces a rejected revoke and allows retry', async () => {
   expect(alert()).toBeUndefined()
 })
 
+it('removes an acknowledged revoked key even when the list refresh fails', async () => {
+  mockFrom()
+  const initial = deferred<ListResult>()
+  const otherKey = { ...key, id: 'k2', name: 'Codex' }
+  lists.push(initial)
+  render()
+  hooks.effect!()
+  initial.resolve({ data: [key, otherKey], error: null })
+  await vi.waitFor(() => expect(names()).toEqual(['Cursor', 'Codex']))
+
+  const refresh = deferred<ListResult>()
+  lists.push(refresh)
+  db.rpc.mockResolvedValueOnce({ error: null })
+  keyHandlers().revoke!()
+  await vi.waitFor(() => expect(db.from).toHaveBeenCalledTimes(2))
+  refresh.reject(new Error('refresh failed'))
+  await vi.waitFor(() => expect(alert()).toBe('refresh failed'))
+
+  expect(db.rpc).toHaveBeenCalledWith('revoke_agent_token', { p_id: key.id })
+  expect(names()).toEqual(['Codex'])
+  const revokeButtons = render().filter(node => node.props.children === 'Revoke')
+  expect(revokeButtons).toHaveLength(1)
+  expect(revokeButtons[0].props.disabled).toBe(false)
+})
+
 it('keeps a minted value available when refresh rejects, without minting again on reload', async () => {
   mockFrom()
   const { mint } = keyHandlers()

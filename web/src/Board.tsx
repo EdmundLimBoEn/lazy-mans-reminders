@@ -836,7 +836,10 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
     try {
       const { error: rpcError } = await supabase.rpc('revoke_agent_token', { p_id: id })
       if (rpcError) setError(rpcError.message)
-      else await load()
+      else {
+        setTokens(current => current.filter(token => token.id !== id))
+        await load()
+      }
     } catch (error) {
       setError(agentKeyErrorMessage(error))
     } finally {
