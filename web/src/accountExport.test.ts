@@ -194,6 +194,19 @@ it('rejects a preference-only failure without downloading and permits a successf
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:export')
 })
 
+it('exports the default capacity when preferences are missing after a realtime update', async () => {
+  render('A')
+  const channel = db.channel.mock.results[0].value
+  const subscription = channel.on.mock.calls.find(([, filter]: [string, { table: string }]) => filter.table === 'lock_screen_prefs')
+  subscription[2]({ new: { user_id: 'A', max_lines: 12 } })
+
+  preferences = { data: null, error: null }
+  render('A').click('Download my data')
+  await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
+  const payload = JSON.parse(await createObjectURL.mock.calls[0][0].text())
+  expect(payload.lock_screen.max_lines).toBe(6)
+})
+
 function reminders(count: number): AccountExportReminder[] {
   return Array.from({ length: count }, (_, index) => ({
     id: `r${String(index).padStart(5, '0')}`,
