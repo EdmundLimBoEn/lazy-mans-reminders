@@ -192,7 +192,11 @@ jobs:
             supabase/tests/done_retention_schedule.sql \
             supabase/tests/budgeted_retention_cleanup.sql \
             supabase/tests/retention_skip_locked.sql \
-            supabase/tests/agent_append_order.sql; do
+            supabase/tests/agent_append_order.sql \
+            supabase/migrations/20261201000100_drop_terminal_push_job_content.sql \
+            supabase/tests/terminal_push_job_content.sql \
+            supabase/tests/reminder_push_replay.sql \
+            supabase/tests/push_job_retention.sql; do
             docker exec -i routine-tests psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -f "/tmp/$migration"
           done
           # The enable migration leaves collection on. Same-user usage upserts would
