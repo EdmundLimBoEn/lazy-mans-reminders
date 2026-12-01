@@ -41,14 +41,7 @@ final class AuthManager: ObservableObject {
 
     @Published private(set) var session: Session? {
         willSet { isSharedSessionReady = false }
-        didSet {
-            loginContext.reconcile(accessToken: session?.accessToken)
-            appleCredentialMonitor.update(
-                user: session?.user,
-                sessionID: session.flatMap { AppleCredentialMonitor.sessionID(accessToken: $0.accessToken) },
-                loginProvider: loginProvider(for: session)
-            )
-        }
+        didSet { updateAppleCredentialContext() }
     }
     @Published private(set) var isRestoringSession = true
     @Published private(set) var isSharedSessionReady = false
@@ -71,7 +64,8 @@ final class AuthManager: ObservableObject {
 
     init() {
         for name in [ASAuthorizationAppleIDProvider.credentialRevokedNotification,
-                     UIApplication.didBecomeActiveNotification] {
+                     UIApplication.didBecomeActiveNotification,
+                     UIApplication.protectedDataDidBecomeAvailableNotification] {
             NotificationCenter.default.publisher(for: name)
                 .sink { [weak self] _ in
                     Task { @MainActor [weak self] in
@@ -111,6 +105,7 @@ final class AuthManager: ObservableObject {
                 eventUserID: nextSession?.user.id, eventAccessToken: nextSession?.accessToken,
                 currentUserID: current?.user.id, currentAccessToken: current?.accessToken
             ) else { return }
+            if event == .signedOut && current == nil { loginContext.clear() }
             session = current
             if event == .initialSession || event == .signedIn || event == .userUpdated {
                 Task { await checkAppleCredential() }
@@ -120,9 +115,9 @@ final class AuthManager: ObservableObject {
     }
 
     private func checkAppleCredential() async {
-        guard !isRestoringSession, !isEndingSession, !isAuthenticating,
-              let revocation = await appleCredentialMonitor.verifiedRevocation()
-        else { return }
+        guard !isRestoringSession, !isEndingSession, !isAuthenticating else { return }
+        updateAppleCredentialContext()
+        guard let revocation = await appleCredentialMonitor.verifiedRevocation() else { return }
         await authSessionGate.cleanUp(reason: .verifiedRevocation, if: {
             let current = client.auth.currentSession
             return !isEndingSession && !isAuthenticating
@@ -298,6 +293,15 @@ final class AuthManager: ObservableObject {
         }
     }
 
+    private func updateAppleCredentialContext() {
+        loginContext.reconcile(accessToken: session?.accessToken)
+        appleCredentialMonitor.update(
+            user: session?.user,
+            sessionID: session.flatMap { AppleCredentialMonitor.sessionID(accessToken: $0.accessToken) },
+            loginProvider: loginProvider(for: session)
+        )
+    }
+
     private func loginProvider(for session: Session?) -> String? {
         guard let session else { return nil }
         return loginContext.provider(accessToken: session.accessToken)
@@ -349,6 +353,7 @@ final class AuthManager: ObservableObject {
             removeDeviceToken: { try await self.removeDeviceToken() },
             signOutSDK: { try? await self.client.auth.signOut() },
             clearPublishedSession: {
+                self.loginContext.clear()
                 self.session = nil
                 self.notice = nil
             },
@@ -373,6 +378,7 @@ final class AuthManager: ObservableObject {
             pushRegistration.bind(userID: nil)
             // Auth user is already gone; local sign-out may fail — clear client state either way.
             try? await client.auth.signOut()
+            loginContext.clear()
             session = nil
             await ReminderStore.shared.clearUserData()
             await ReminderBoardSync.clear()

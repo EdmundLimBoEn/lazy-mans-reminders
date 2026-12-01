@@ -22,40 +22,79 @@ final class AppleCredentialMonitor {
     final class LoginContextStore {
         private let storage: any AuthLocalStorage
         private let key: String
-        private var context: LoginContext?
+        private enum State {
+            case unread
+            case clean(LoginContext?)
+            case pending(LoginContext?)
+        }
+
+        private var state = State.unread
 
         init(storage: any AuthLocalStorage = DeviceOnlyAuthStorage(),
              key: String = "lmr-interactive-login-context") {
             self.storage = storage
             self.key = key
-            if let data = try? storage.retrieve(key: key) {
-                context = try? JSONDecoder().decode(LoginContext.self, from: data)
-            }
+            loadIfUnread()
         }
 
         func record(accessToken: String, provider: String) {
-            clear()
-            guard let next = LoginContext(accessToken: accessToken, provider: provider) else { return }
-            context = next
-            if let data = try? JSONEncoder().encode(next) {
-                try? storage.store(key: key, value: data)
-            }
+            state = .pending(LoginContext(accessToken: accessToken, provider: provider))
+            persistIfPending()
         }
 
         func reconcile(accessToken: String?) {
-            guard let accessToken, provider(accessToken: accessToken) != nil else {
-                clear()
+            loadIfUnread()
+            switch state {
+            case .unread:
+                // A failed read does not establish that the saved context is absent.
                 return
+            case .clean(nil):
+                return
+            case .pending(nil):
+                break
+            case .clean(let context), .pending(let context):
+                if accessToken.flatMap({ context?.provider(accessToken: $0) }) == nil {
+                    state = .pending(nil)
+                }
             }
+            persistIfPending()
+        }
+
+        func clear() {
+            state = .pending(nil)
+            persistIfPending()
         }
 
         func provider(accessToken: String) -> String? {
-            context?.provider(accessToken: accessToken)
+            switch state {
+            case .unread: return nil
+            case .clean(let context), .pending(let context):
+                return context?.provider(accessToken: accessToken)
+            }
         }
 
-        private func clear() {
-            context = nil
-            try? storage.remove(key: key)
+        private func loadIfUnread() {
+            guard case .unread = state else { return }
+            do {
+                let data = try storage.retrieve(key: key)
+                state = .clean(try data.map { try JSONDecoder().decode(LoginContext.self, from: $0) })
+            } catch {
+                // Retry on reconciliation without deleting a potentially valid record.
+            }
+        }
+
+        private func persistIfPending() {
+            guard case .pending(let context) = state else { return }
+            do {
+                if let context {
+                    try storage.store(key: key, value: JSONEncoder().encode(context))
+                } else {
+                    try storage.remove(key: key)
+                }
+                state = .clean(context)
+            } catch {
+                // Keep the latest intent in memory until storage becomes available.
+            }
         }
     }
 
