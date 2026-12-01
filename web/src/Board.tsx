@@ -44,7 +44,12 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const [editText, setEditText] = useState('')
   const editFocusId = useRef<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [readError, setReadError] = useState('')
+  const [actionError, setActionError] = useState<{ message: string; draftId?: string } | null>(null)
+  const error = readError || actionError?.message || ''
+  function setError(message: string, draftId?: string) {
+    setActionError(message ? { message, draftId } : null)
+  }
   const [adding, setAdding] = useState(false)
   const [reordering, setReordering] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
@@ -131,15 +136,17 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
           .maybeSingle(),
       ])
       if (sequence !== loadSequence.current) return
-      if (fetchError) setError(fetchError.message)
+      if (fetchError) setReadError(fetchError.message)
       else {
+        setReadError('')
         const refreshed = data ?? []
         appliedRead.current = sequence
         setReminders(refreshed)
         if (submittedDraft.current && refreshed.some(item => item.id === submittedDraft.current?.id)) {
+          const draftId = submittedDraft.current.id
           submittedDraft.current = null
           setText('')
-          setError('')
+          setActionError(current => current?.draftId === draftId ? null : current)
         }
         setEditingId(current => refreshed.some(item => item.id === current) ? current : null)
       }
@@ -148,7 +155,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
         setMaxLines(effectiveMaximum(synced))
       }
     } catch (error) {
-      if (sequence === loadSequence.current) setError(agentKeyErrorMessage(error))
+      if (sequence === loadSequence.current) setReadError(agentKeyErrorMessage(error))
     } finally {
       if (sequence === loadSequence.current) setLoading(false)
     }
@@ -158,7 +165,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     const recovery = connectionRefresh(async () => {
       if (reorderingRef.current) deferredRefreshRef.current = () => recovery.refresh()
       else await load()
-    }, error => { if (error instanceof Error) setError(error.message) })
+    }, error => { if (error instanceof Error) setReadError(error.message) })
     let reloadTimer: number | undefined
     const channel = supabase
       .channel(`reminders:${session.user.id}`)
@@ -217,14 +224,14 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
           .from('reminders')
           .insert({ id: draft.id, text: value, user_id: session.user.id, sort_order: null })
         if (submittedDraft.current === draft) {
-          if (insertError) setError(reminderErrorMessage(insertError))
+          if (insertError) setError(reminderErrorMessage(insertError), draft.id)
           else {
             submittedDraft.current = null
             setText('')
           }
         }
       } catch (error) {
-        if (submittedDraft.current === draft) setError(agentKeyErrorMessage(error))
+        if (submittedDraft.current === draft) setError(agentKeyErrorMessage(error), draft.id)
       }
       // A committed insert can report failure, including a duplicate key on retry.
       // Only a successful acknowledgement or a read of its ID consumes the draft.
@@ -544,7 +551,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
                 type="button"
                 className="absolute top-1.5 right-1.5 text-current hover:text-current"
                 aria-label="Dismiss error"
-                onClick={() => setError('')}
+                onClick={() => readError ? setReadError('') : setError('')}
               >
                 <X aria-hidden="true" />
               </Button>

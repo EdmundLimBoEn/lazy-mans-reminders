@@ -796,6 +796,56 @@ it.each(['reminders', 'lock_screen_prefs'] as const)('clears first-load loading 
   }
 })
 
+it.each(['empty board', 'write error'])('clears a rejected read on reconnect with %s', async scenario => {
+  stored = []
+  await hooks.load!()
+  if (scenario === 'write error') {
+    mutate('add')
+    write.resolve({ error: { message: 'Write failed' } })
+    await vi.waitFor(() => expect(control('New reminder').disabled).toBe(false))
+    expect(hasCopy('Write failed')).toBe(true)
+  }
+
+  const pending = deferred<Result>()
+  reads.push(pending)
+  db.channel.mockReturnValue({ on: vi.fn().mockReturnThis(), subscribe: vi.fn().mockReturnThis() })
+  render()
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    await vi.waitFor(() => expect(reads).toHaveLength(0))
+    pending.reject(new Error('offline'))
+    await vi.waitFor(() => expect(hasCopy('offline')).toBe(true))
+    expect(hasCopy('Nothing to remember.')).toBe(false)
+
+    window.dispatchEvent(new Event('online'))
+    await vi.waitFor(() => expect(hasCopy('offline')).toBe(false))
+    if (scenario === 'empty board') {
+      expect(hasCopy('Nothing to remember.')).toBe(true)
+      expect(render().some(node => node.type === Alert)).toBe(false)
+    } else {
+      expect(hasCopy('Write failed')).toBe(true)
+    }
+  } finally {
+    if (typeof cleanup === 'function') cleanup()
+  }
+})
+
+it('preserves an unrelated write error when a read confirms a submitted draft', async () => {
+  mutate('add')
+  const draft = db.insert.mock.calls[0][0] as Row
+  write.resolve({ error: { message: 'Lost insert acknowledgement' } })
+  await vi.waitFor(() => expect(control('New reminder').disabled).toBe(false))
+  expect(hasCopy('Lost insert acknowledgement')).toBe(true)
+
+  write = deferred()
+  mutate('complete')
+  stored.push({ ...original, ...draft, sort_order: 1 })
+  write.resolve({ error: { message: 'Completion failed' } })
+  await vi.waitFor(() => expect(control('New reminder').value).toBe(''))
+  expect(hasCopy('Completion failed')).toBe(true)
+  expect(hasCopy('Lost insert acknowledgement')).toBe(false)
+})
+
 it('ignores an older background read rejection after a newer successful read', async () => {
   hooks.states = []
   const pending = deferred<Result>()
@@ -907,6 +957,7 @@ it('retries a committed add whose response and recovery read were lost without d
   expect(submissions[1]).toBe(submissions[0])
   expect(stored.filter(row => row.text === 'New').map(row => row.id)).toEqual([submissions[0]])
   expect(control('New reminder').value).toBe('')
+  expect(render().some(node => node.type === Alert)).toBe(false)
 
   control('New reminder').onChange!({ target: { value: 'New' } })
   await submit()
