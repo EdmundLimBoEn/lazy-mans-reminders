@@ -61,7 +61,7 @@ final class AuthManager: ObservableObject {
     private var isEndingSession = false
     private var restorationTask: Task<Void, Never>?
     private var needsRestorationRetry = false
-    private var pendingAppleNonce: String?
+    private let appleNonce = AppleSignInNonce()
     /// Safari cannot follow a 303 onto a custom scheme, so magic links land on HTTPS first.
     private let magicLinkRedirectURL = LMRWeb.iosAuthRedirect
     private let oauthRedirectURL = URL(string: "lazymansreminders://auth/callback")!
@@ -195,13 +195,20 @@ final class AuthManager: ObservableObject {
     }
 
     func configureAppleRequest(_ request: ASAuthorizationAppleIDRequest) {
-        let nonce = Self.randomNonceString()
-        pendingAppleNonce = nonce
+        guard let nonce = appleNonce.prepare() else { return }
         request.requestedScopes = [.email]
         request.nonce = Self.sha256(nonce)
     }
 
     func handleAppleSignIn(_ result: Result<ASAuthorization, Error>) async {
+        // Report preparation failure on completion so the sign-in button stays busy
+        // until Apple finishes the failed attempt.
+        await appleNonce.complete(onFailure: { notice = .error($0.localizedDescription) }) { nonce in
+            await finishAppleSignIn(result, nonce: nonce)
+        }
+    }
+
+    private func finishAppleSignIn(_ result: Result<ASAuthorization, Error>, nonce: String) async {
         await waitForRestoration()
         await authSessionGate.acquire()
         defer { authSessionGate.release() }
@@ -233,12 +240,11 @@ final class AuthManager: ObservableObject {
                         credentials: .init(
                             provider: .apple,
                             idToken: idToken,
-                            nonce: pendingAppleNonce
+                            nonce: nonce
                         )
                     )
                 }
                 installSession(nextSession, loginProvider: "apple")
-                pendingAppleNonce = nil
                 await shareSession()
 
                 if let fullName = credential.fullName {
@@ -513,25 +519,6 @@ final class AuthManager: ObservableObject {
                 _ = try? await client.auth.setSession(accessToken: accessToken, refreshToken: refreshToken)
             }
         }
-    }
-
-    private static func randomNonceString(length: Int = 32) -> String {
-        precondition(length > 0)
-        let charset = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz-._")
-        var result = ""
-        var remaining = length
-        while remaining > 0 {
-            var random: UInt8 = 0
-            let status = SecRandomCopyBytes(kSecRandomDefault, 1, &random)
-            if status != errSecSuccess {
-                fatalError("Unable to generate nonce. SecRandomCopyBytes failed with OSStatus \(status)")
-            }
-            if random < charset.count {
-                result.append(charset[Int(random)])
-                remaining -= 1
-            }
-        }
-        return result
     }
 
     private static func sha256(_ input: String) -> String {
