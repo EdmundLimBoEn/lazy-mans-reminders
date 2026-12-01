@@ -198,7 +198,35 @@ async function markActivityStarted(
   if (error) throw new Error("Could not record Live Activity start");
 }
 
-async function sendOnce(input: {
+const APNS_LOG_REASONS = new Set([
+  "BadCollapseId",
+  "BadDeviceToken",
+  "BadExpirationDate",
+  "BadMessageId",
+  "BadPriority",
+  "BadTopic",
+  "DeviceTokenNotForTopic",
+  "DuplicateHeaders",
+  "ExpiredProviderToken",
+  "ExpiredToken",
+  "Forbidden",
+  "IdleTimeout",
+  "InternalServerError",
+  "InvalidProviderToken",
+  "MissingDeviceToken",
+  "MissingProviderToken",
+  "MissingTopic",
+  "PayloadEmpty",
+  "PayloadTooLarge",
+  "ServiceUnavailable",
+  "Shutdown",
+  "TooManyProviderTokenUpdates",
+  "TooManyRequests",
+  "TopicDisallowed",
+  "Unregistered",
+]);
+
+export async function sendOnce(input: {
   assertCurrent: () => void;
   host: string;
   token: string;
@@ -222,7 +250,11 @@ async function sendOnce(input: {
     const responseBody = await response.text();
     const outcome = classifyApnsResponse(response.status, responseBody);
     if (outcome.kind !== "sent") {
-      console.error("APNs rejected push", response.status, responseBody);
+      console.error(
+        "APNs rejected push",
+        response.status,
+        APNS_LOG_REASONS.has(outcome.reason) ? outcome.reason : "unknown",
+      );
     }
     return outcome;
   } catch (error) {

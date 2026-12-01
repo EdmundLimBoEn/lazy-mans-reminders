@@ -26,6 +26,32 @@ export type DeleteAccountDeps = {
   deleteAuthUser: (userId: string) => Promise<{ error: unknown }>;
 };
 
+const AUTH_DELETE_LOG_CODES = new Set([
+  "unexpected_failure",
+  "user_not_found",
+  "not_admin",
+  "bad_jwt",
+  "validation_failed",
+  "over_request_rate_limit",
+  "request_timeout",
+]);
+
+function logAuthDeleteFailure(error: unknown): void {
+  const { status, code } = typeof error === "object" && error !== null
+    ? error as { status?: unknown; code?: unknown }
+    : {};
+  console.error(
+    "Could not delete auth user",
+    typeof status === "number" && Number.isInteger(status) &&
+      status >= 100 && status <= 599
+      ? status
+      : "unknown",
+    typeof code === "string" && AUTH_DELETE_LOG_CODES.has(code)
+      ? code
+      : "unknown",
+  );
+}
+
 export const MAX_DELETION_BODY_BYTES = 16 * 1024;
 
 function jsonHeaders(): Record<string, string> {
@@ -181,7 +207,7 @@ export async function handleDeleteAccount(
   // Auth-user cascades remove app data atomically and bypass exhausted write budgets.
   const { error: deleteError } = await deps.deleteAuthUser(user.id);
   if (deleteError) {
-    console.error("Could not delete auth user", deleteError);
+    logAuthDeleteFailure(deleteError);
     return new Response("Could not delete account", {
       status: 500,
       headers: corsHeaders,

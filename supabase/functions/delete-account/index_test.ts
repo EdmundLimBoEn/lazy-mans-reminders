@@ -928,3 +928,51 @@ Deno.test("web Apple deletion without a code still reports missing configuration
     ],
   }]);
 });
+
+for (
+  const { name, error, status, reason } of [
+    {
+      name: "allowlisted SDK code",
+      error: Object.assign(new Error("private diagnostic"), {
+        status: 500,
+        code: "unexpected_failure",
+        details: "private diagnostic",
+      }),
+      status: 500,
+      reason: "unexpected_failure",
+    },
+    {
+      name: "unrecognized SDK code",
+      error: {
+        status: 403,
+        code: "private diagnostic",
+        message: "private diagnostic",
+      },
+      status: 403,
+      reason: "unknown",
+    },
+    {
+      name: "invalid SDK status and missing code",
+      error: { status: "private diagnostic", message: "private diagnostic" },
+      status: "unknown",
+      reason: "unknown",
+    },
+  ]
+) {
+  Deno.test(`Account delete failure logs only status and safe reason: ${name}`, async () => {
+    const logged: unknown[][] = [];
+    const originalError = console.error;
+    try {
+      console.error = (...args: unknown[]) => logged.push(args);
+      const { response } = await runDelete({
+        user: googleUser,
+        authError: error,
+      });
+      assertEquals(response.status, 500);
+      assertEquals(await response.text(), "Could not delete account");
+    } finally {
+      console.error = originalError;
+    }
+    assertEquals(logged, [["Could not delete auth user", status, reason]]);
+  });
+}
