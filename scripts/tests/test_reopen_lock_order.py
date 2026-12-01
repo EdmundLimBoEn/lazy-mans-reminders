@@ -115,7 +115,12 @@ class ReopenLockOrderTests(unittest.TestCase):
     @classmethod
     def sql(cls, statement):
         process = cls.process()
-        out, err = process.communicate(statement, timeout=10)
+        try:
+            out, err = process.communicate(statement, timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
         if process.returncode:
             raise AssertionError(err)
         return out.strip()
@@ -231,6 +236,31 @@ class ReopenLockOrderTests(unittest.TestCase):
                     process.kill()
                     process.communicate()
             self.sql('drop trigger zzz_pause_scheduler_test on routine_reminders; drop function public.pause_scheduler_test()')
+
+
+class SqlHelperTests(unittest.TestCase):
+    def test_timeout_reaps_child_before_raising(self):
+        child = subprocess.Popen(
+            [sys.executable, '-c', 'import time; time.sleep(30)'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True)
+        communicate = child.communicate
+
+        def short_communicate(input=None, timeout=None):
+            return communicate(input, timeout=.1 if timeout is not None else None)
+
+        try:
+            with patch.object(ReopenLockOrderTests, 'process', return_value=child), \
+                 patch.object(child, 'communicate', side_effect=short_communicate):
+                with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                    ReopenLockOrderTests.sql('select 1')
+                self.assertEqual(raised.exception.timeout, .1)
+                self.assertIsNotNone(child.returncode)
+                self.assertLess(child.returncode, 0)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            communicate()
 
 
 class LockHandshakeTests(unittest.TestCase):
