@@ -51,9 +51,17 @@ export function capacityMaximumFromError(message: string, details?: string): num
 
 export const CLIENT_STORAGE_ERROR = 'Could not update the board. Try again.'
 
-export function boardErrorFromStorage(message: string, details?: string): Exclude<BoardError, { kind: 'capacity' }> {
-  if (`${message}\n${details ?? ''}`.includes('LMR_INVALID_TEXT')) return { kind: 'invalid_text' }
-  console.error('board storage failed', message, details ?? '')
+type BoardStorageOperation = 'list_count' | 'list_preferences' | 'list_reminders' | 'add' | 'edit' | 'complete' | 'reopen' | 'complete_lookup'
+
+const LOGGABLE_STORAGE_CODES = new Set(['23503', '23505', '23514', '42501', 'P0001', 'PGRST116'])
+
+export function boardErrorFromStorage(
+  operation: BoardStorageOperation,
+  error: { message: string; details?: string; code?: string },
+): Exclude<BoardError, { kind: 'capacity' }> {
+  if (`${error.message}\n${error.details ?? ''}`.includes('LMR_INVALID_TEXT')) return { kind: 'invalid_text' }
+  const code = error.code && LOGGABLE_STORAGE_CODES.has(error.code) ? error.code : 'unknown'
+  console.error('board storage failed', operation, code)
   return { kind: 'storage', message: CLIENT_STORAGE_ERROR }
 }
 
@@ -107,9 +115,9 @@ async function listBoard(
       .eq('user_id', session.userId)
       .maybeSingle(),
   ])
-  if (active.error) return boardErrorFromStorage(active.error.message, active.error.details)
-  if (active.count === null) return boardErrorFromStorage('Active count missing')
-  if (prefs.error) return boardErrorFromStorage(prefs.error.message, prefs.error.details)
+  if (active.error) return boardErrorFromStorage('list_count', active.error)
+  if (active.count === null) return boardErrorFromStorage('list_count', { message: 'Active count missing' })
+  if (prefs.error) return boardErrorFromStorage('list_preferences', prefs.error)
 
   const reminders: ReminderSelect[] = []
   const pageSize = 1000
@@ -124,7 +132,7 @@ async function listBoard(
     const { data, error } = await query
       .order('id')
       .range(0, pageSize - 1)
-    if (error) return boardErrorFromStorage(error.message, error.details)
+    if (error) return boardErrorFromStorage('list_reminders', error)
     const page = (data ?? []) as ReminderSelect[]
     reminders.push(...page)
     // A short page may reflect a smaller server cap, so read until empty.
@@ -163,12 +171,12 @@ async function addReminder(
         capacity: capacityFromUsed(maximum, maximum),
       })
     }
-    return boardErrorFromStorage(error.message, error.details)
+    return boardErrorFromStorage('add', error)
   }
 
   const row = Array.isArray(data) ? data[0] : data
   if (!row || typeof row !== 'object') {
-    return boardErrorFromStorage('Add returned no row')
+    return boardErrorFromStorage('add', { message: 'Add returned no row' })
   }
   const written = row as ReminderSelect & {
     capacity_maximum?: number
@@ -200,7 +208,7 @@ async function editReminder(
     .eq('user_id', session.userId)
     .select('id, text, is_done, sort_order, created_at, completed_at')
     .maybeSingle()
-  if (error) return boardErrorFromStorage(error.message, error.details)
+  if (error) return boardErrorFromStorage('edit', error)
   if (!data) return { kind: 'not_found' }
   return { kind: 'changed', reminder: toReminderRow(data as ReminderSelect) }
 }
@@ -232,14 +240,14 @@ async function setCompletion(
         ),
       })
     }
-    return boardErrorFromStorage(error.message, error.details)
+    return boardErrorFromStorage(isDone ? 'complete' : 'reopen', error)
   }
   if (!data && isDone) {
     const existing = await supabase.from('reminders')
       .select('id, text, is_done, sort_order, created_at, completed_at')
       .eq('id', reminderId).eq('user_id', session.userId).eq('is_done', true)
       .maybeSingle()
-    if (existing.error) return boardErrorFromStorage(existing.error.message, existing.error.details)
+    if (existing.error) return boardErrorFromStorage('complete_lookup', existing.error)
     if (existing.data) return { kind: 'changed', reminder: toReminderRow(existing.data as ReminderSelect) }
   }
   if (!data) return { kind: 'not_found' }
