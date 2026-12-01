@@ -811,7 +811,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
     event.preventDefault()
     const submittedName = name
     const trimmed = submittedName.trim()
-    if (!trimmed || operationInFlight.current) return
+    if (!trimmed || minted !== null || operationInFlight.current) return
     operationInFlight.current = true
     setBusy(true)
     setError('')
@@ -889,7 +889,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
               maxLength={64}
               autoComplete="off"
             />
-            <Button type="submit" disabled={busy || !name.trim()}>
+            <Button type="submit" disabled={busy || minted !== null || !name.trim()}>
               {busy ? 'Creating…' : 'Create key'}
             </Button>
           </form>

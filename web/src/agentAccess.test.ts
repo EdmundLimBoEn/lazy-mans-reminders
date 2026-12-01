@@ -114,7 +114,7 @@ function keyHandlers() {
   return { mint: () => submit({ preventDefault() {} }), revoke }
 }
 
-it('preserves the next key name while mint is pending', async () => {
+it('preserves the next key name and blocks mint until the previous key is acknowledged', async () => {
   mockFrom()
   const response = deferred<{ data: string; error: null }>()
   db.rpc.mockReturnValueOnce(response.promise)
@@ -133,6 +133,21 @@ it('preserves the next key name while mint is pending', async () => {
   expect(tree.some(node => node.props.role === 'status')).toBe(true)
   expect(tree.find(node => node.props['aria-label'] === 'New agent token')!.props.value).toBe('placeholder')
   expect(tree.find(node => node.props.id === 'agent-key-name')!.props.value).toBe('Desktop')
+  expect(tree.find(node => node.props.id === 'agent-key-name')!.props.disabled).not.toBe(true)
+  expect(createButton().disabled).toBe(true)
+
+  await tree.find(node => node.props.className?.includes('agent-key-form'))!.props.onSubmit!({ preventDefault() {} })
+  expect(db.rpc).toHaveBeenCalledTimes(1)
+  expect(render().find(node => node.props['aria-label'] === 'New agent token')!.props.value).toBe('placeholder')
+  expect(render().find(node => node.props.id === 'agent-key-name')!.props.value).toBe('Desktop')
+
+  render().find(node => node.props.children === 'I saved it')!.props.onClick!()
+  expect(createButton().disabled).toBe(false)
+  db.rpc.mockResolvedValueOnce({ data: 'second-placeholder', error: null })
+  await render().find(node => node.props.className?.includes('agent-key-form'))!.props.onSubmit!({ preventDefault() {} })
+  expect(db.rpc).toHaveBeenCalledTimes(2)
+  expect(db.rpc).toHaveBeenLastCalledWith('mint_agent_token', { p_name: 'Desktop' })
+  expect(render().find(node => node.props['aria-label'] === 'New agent token')!.props.value).toBe('second-placeholder')
 })
 
 it('ignores overlapping mint and revoke submissions through the list refresh', async () => {
@@ -162,6 +177,8 @@ it('ignores overlapping mint and revoke submissions through the list refresh', a
   expect(db.rpc).toHaveBeenCalledTimes(1)
   refresh.resolve({ data: [key], error: null })
   await pending
+
+  render().find(node => node.props.children === 'I saved it')!.props.onClick!()
 
   const revokeResponse = deferred<{ error: { message: string } }>()
   db.rpc.mockReturnValueOnce(revokeResponse.promise)
