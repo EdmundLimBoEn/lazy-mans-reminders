@@ -13,7 +13,7 @@ vi.mock('react', async (importOriginal) => ({
   useState: (initial: unknown) => {
     const index = hooks.cursor++
     if (!(index in hooks.states)) hooks.states[index] = typeof initial === 'function' ? initial() : initial
-    return [hooks.states[index], (value: unknown) => { hooks.states[index] = value }]
+    return [hooks.states[index], (value: unknown) => { hooks.states[index] = typeof value === 'function' ? value(hooks.states[index]) : value }]
   },
   useCallback: (callback: () => Promise<void>) => { hooks.load = callback; return callback },
   useRef: (initial: unknown) => {
@@ -440,15 +440,48 @@ it.each(['Pause', 'Resume'])('preserves the edit draft through %s and saves it t
   expect(render().alert).toBeUndefined()
 })
 
-it.each([false, true])('keeps a deleted routine draft when saving (deletion already refreshed: %s)', async refreshed => {
+it('offers to create the preserved edit draft after a refresh confirms deletion', async () => {
+  const read = deferred<ReadResult>()
+  mockRead(read.promise)
+  const loading = hooks.load!()
+  render().change('routine-text', 'Draft typed during refresh')
+  read.resolve({ data: [], error: null })
+  await loading
+
+  const view = render()
+  expect(view.text.value).toBe('Draft typed during refresh')
+  expect(view.tree.filter(node => node.type === 'li')).toHaveLength(0)
+  expect(view.submit.children).toBe('Add routine')
+  expect(view.tree.some(node => node.props.children === 'Cancel edit')).toBe(false)
+
+  db.rpc.mockResolvedValueOnce({ error: null })
+  await view.form.onSubmit({ preventDefault() {} })
+  expect(db.rpc).toHaveBeenCalledTimes(1)
+  expect(db.rpc).toHaveBeenCalledWith('create_routine_reminder', expect.objectContaining({
+    p_text: 'Draft typed during refresh',
+  }))
+})
+
+it.each(['database error', 'rejection'])('preserves edit mode when refresh fails with %s', async outcome => {
+  const read = deferred<ReadResult>()
+  mockRead(read.promise)
+  const loading = hooks.load!()
+  if (outcome === 'rejection') read.reject(new Error('Offline'))
+  else read.resolve({ data: null, error: { message: 'Offline' } })
+  await loading
+
+  const view = render()
+  expect(view.text.value).toBe('Keep my draft')
+  expect(view.submit.children).toBe('Save routine')
+  expect(view.button('Cancel edit').disabled).toBe(false)
+  expect(view.alert).toBe('Offline')
+})
+
+it('keeps a deleted routine draft when saving before deletion is refreshed', async () => {
   render().change('routine-repeat', 'days')
   render().change('routine-days', '3')
   render().change('routine-start', '2026-12-01')
   render().change('routine-time', '20:30')
-  if (refreshed) {
-    mockRead(Promise.resolve({ data: [], error: null }))
-    await hooks.load!()
-  }
   const message = 'Cannot coerce the result to a single JSON object'
   // Exercise the real client: a zero-row PATCH succeeds unless a single
   // returned row is requested, in which case PostgREST responds with PGRST116.
