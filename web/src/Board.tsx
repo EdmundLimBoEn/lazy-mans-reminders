@@ -674,6 +674,11 @@ type AgentTokenClient = {
   revoked_at: string | null
 }
 
+function agentKeyErrorMessage(error: unknown): string {
+  return typeof error === 'object' && error && 'message' in error
+    ? String(error.message) : String(error)
+}
+
 export function AgentAccess({ userId, accessToken }: { userId: string; accessToken: string }) {
   const [tokens, setTokens] = useState<AgentTokenClient[]>([])
   const [name, setName] = useState('')
@@ -685,15 +690,19 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
 
   const load = useCallback(async () => {
     const sequence = ++loadSequence.current
-    const { data, error: fetchError } = await supabase
-      .from('agent_token_clients')
-      .select('id, name, created_at, last_used_at, revoked_at')
-      .eq('user_id', userId)
-      .is('revoked_at', null)
-      .order('created_at', { ascending: false })
-    if (sequence !== loadSequence.current) return
-    if (fetchError) setError(fetchError.message)
-    else setTokens(data ?? [])
+    try {
+      const { data, error: fetchError } = await supabase
+        .from('agent_token_clients')
+        .select('id, name, created_at, last_used_at, revoked_at')
+        .eq('user_id', userId)
+        .is('revoked_at', null)
+        .order('created_at', { ascending: false })
+      if (sequence !== loadSequence.current) return
+      if (fetchError) setError(fetchError.message)
+      else setTokens(data ?? [])
+    } catch (error) {
+      if (sequence === loadSequence.current) setError(agentKeyErrorMessage(error))
+    }
   }, [userId])
 
   useEffect(() => { void load() }, [load])
@@ -714,6 +723,8 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       setName('')
       setMinted(data)
       await load()
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
     } finally {
       operationInFlight.current = false
       setBusy(false)
@@ -729,6 +740,8 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       const { error: rpcError } = await supabase.rpc('revoke_agent_token', { p_id: id })
       if (rpcError) setError(rpcError.message)
       else await load()
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
     } finally {
       operationInFlight.current = false
       setBusy(false)
