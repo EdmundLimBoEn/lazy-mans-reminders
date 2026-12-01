@@ -33,6 +33,8 @@ type Reminder = {
 
 type ReminderChanges = Pick<Reminder, 'is_done' | 'sort_order' | 'text'>
 
+type DeletedAccount = { kind: 'notice-pending'; manualAppleRevocation: boolean } | { kind: 'notice-shown' }
+
 export default function Board({ session, onNavigate, onAccountDeleted }: {
   session: Session
   onNavigate: (path: string) => void
@@ -56,6 +58,8 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const deleteButtonRef = useRef<HTMLButtonElement>(null)
   const [deletingAccount, setDeletingAccount] = useState(false)
+  const [deletedAccount, setDeletedAccount] = useState<DeletedAccount | null>(null)
+  const [signOutFailed, setSignOutFailed] = useState(false)
   const [exporting, setExporting] = useState(false)
   const exportGeneration = useRef(0)
   const [maxLines, setMaxLines] = useState(DEFAULT_LOCK_SCREEN_MAX_LINES)
@@ -486,11 +490,34 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     }
   }
 
+  async function finishDeletedAccountSignOut(acknowledgement: DeletedAccount) {
+    if (deletingAccount) return
+    setDeletingAccount(true)
+    setSignOutFailed(false)
+    try {
+      // Another tab may have replaced the account while deletion was pending.
+      const { data: latest, error: sessionError } = await supabase.auth.getSession()
+      if (sessionError) throw sessionError
+      if (latest.session?.user.id !== session.user.id) return
+      if (acknowledgement.kind === 'notice-pending') {
+        onAccountDeleted(acknowledgement.manualAppleRevocation)
+        setDeletedAccount({ kind: 'notice-shown' })
+      }
+      const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' })
+      if (signOutError) throw signOutError
+    } catch {
+      setSignOutFailed(true)
+    } finally {
+      setDeletingAccount(false)
+    }
+  }
+
   async function deleteAccount() {
-    if (!confirmDelete) return
+    if (!confirmDelete || deletedAccount || deletingAccount) return
     const expectedUserId = confirmDelete
     setDeletingAccount(true)
     setError('')
+    let manualAppleRevocation: boolean
     try {
       const { data: current, error: sessionError } = await supabase.auth.getSession()
       if (sessionError || current.session?.user.id !== expectedUserId) {
@@ -505,14 +532,13 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
         method: 'POST',
         body: { expectedUserId },
       })
-      // Another tab may have replaced the account while deletion was pending.
-      const { data: latest, error: latestSessionError } = await supabase.auth.getSession()
-      if (latestSessionError || latest.session?.user.id !== expectedUserId) {
-        setConfirmDelete(null)
-        setDeletingAccount(false)
-        return
-      }
       if (invokeError || data?.ok !== true) {
+        const { data: latest, error: latestSessionError } = await supabase.auth.getSession()
+        if (latestSessionError || latest.session?.user.id !== expectedUserId) {
+          setConfirmDelete(null)
+          setDeletingAccount(false)
+          return
+        }
         setError(
           invokeError?.message
             ?? 'Could not delete your account. Stay signed in and try again, or email support from the Support page.',
@@ -520,14 +546,16 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
         setDeletingAccount(false)
         return
       }
-      onAccountDeleted(data?.appleRevocation === 'manual_required')
-      await supabase.auth.signOut({ scope: 'local' })
-      setConfirmDelete(null)
-      setDeletingAccount(false)
+      manualAppleRevocation = data.appleRevocation === 'manual_required'
     } catch {
       setError('Could not delete your account. Stay signed in and try again, or email support from the Support page.')
       setDeletingAccount(false)
+      return
     }
+    const acknowledgement: DeletedAccount = { kind: 'notice-pending', manualAppleRevocation }
+    setConfirmDelete(null)
+    setDeletedAccount(acknowledgement)
+    await finishDeletedAccountSignOut(acknowledgement)
   }
 
   return (
@@ -540,7 +568,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       </a>
       <SiteHeader onNavigate={onNavigate}>
         <ThemeToggle />
-        <Button variant="ghost" size="icon-sm" type="button" aria-label="Sign out" title="Sign out" onClick={() => void signOut()}>
+        <Button variant="ghost" size="icon-sm" type="button" aria-label="Sign out" title="Sign out" disabled={deletingAccount} onClick={() => void (deletedAccount ? finishDeletedAccountSignOut(deletedAccount) : signOut())}>
           <LogOut aria-hidden="true" />
         </Button>
       </SiteHeader>
@@ -717,13 +745,22 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
               type="button"
               className="text-destructive hover:text-destructive"
               ref={deleteButtonRef}
-              disabled={deletingAccount}
-              onClick={() => setConfirmDelete(session.user.id)}
+              disabled={deletingAccount || deletedAccount !== null}
+              onClick={() => { if (!deletedAccount) setConfirmDelete(session.user.id) }}
             >
               <Trash2 aria-hidden="true" />
               Delete account
             </Button>
           </div>
+          {deletedAccount && (
+            <div role="status" className="space-y-2 text-sm">
+              <p>Your account was deleted.</p>
+              {signOutFailed && <p>Could not sign out locally. Please retry sign-out.</p>}
+              <Button variant="outline" size="sm" disabled={deletingAccount} onClick={() => void finishDeletedAccountSignOut(deletedAccount)}>
+                Retry sign-out
+              </Button>
+            </div>
+          )}
         </section>
       </main>
 

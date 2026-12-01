@@ -29,7 +29,7 @@ vi.mock('react', async (original) => ({
   useEffect: () => {},
 }))
 
-type Props = { children?: ReactNode; open?: boolean; onClick?: () => void; session?: Session; onOpenChange?: (open: boolean) => void }
+type Props = { disabled?: boolean; children?: ReactNode; open?: boolean; onClick?: () => void; session?: Session; onOpenChange?: (open: boolean) => void }
 function nodes(node: ReactNode): ReactElement<Props>[] {
   if (Array.isArray(node)) return node.flatMap(nodes)
   if (!node || typeof node !== 'object' || !('props' in node)) return []
@@ -40,22 +40,31 @@ const session = (id: string) => ({ user: { id, email: `${id}@example.com` }, acc
 const onAccountDeleted = vi.fn()
 let boardStates: unknown[]
 let previousKey: string | null | undefined
+let appStates: unknown[]
 function render(userId: string) {
-  hooks.states = ['/', session(userId), true, '', false]
+  appStates[1] = session(userId)
+  hooks.states = appStates
   hooks.cursor = 0
-  const board = nodes(App()).find(node => node.props.session)!
+  const appTree = nodes(App())
+  const board = appTree.find(node => node.props.session)!
   if (board.key !== previousKey) boardStates = []
   previousKey = board.key
   hooks.states = boardStates
   hooks.cursor = 0
-  const tree = nodes(Board({ ...board.props as Parameters<typeof Board>[0], onAccountDeleted }))
+  const props = board.props as Parameters<typeof Board>[0]
+  const tree = nodes(Board({ ...props, onAccountDeleted: (manual) => {
+    onAccountDeleted(manual)
+    props.onAccountDeleted(manual)
+  } }))
+  const button = (label: string) => tree.find(node => node.props.onClick && nodes(node).some(child =>
+    child.props.children === label || (Array.isArray(child.props.children) && child.props.children.includes(label)),
+  ))!
   return {
     open: tree.find(node => typeof node.props.open === 'boolean')!.props.open,
-    click: (label: string) => tree.find(node => node.props.onClick && nodes(node).some(child =>
-      child.props.children === label || (Array.isArray(child.props.children) && child.props.children.includes(label)),
-    ))!.props.onClick!(),
+    click: (label: string) => button(label).props.onClick!(),
+    disabled: (label: string) => button(label).props.disabled,
     dismiss: () => tree.find(node => typeof node.props.open === 'boolean')!.props.onOpenChange!(false),
-    text: tree.map(node => node.props.children).filter(child => typeof child === 'string'),
+    text: [...appTree, ...tree].map(node => node.props.children).filter(child => typeof child === 'string'),
   }
 }
 
@@ -63,7 +72,9 @@ beforeEach(() => {
   vi.stubGlobal('window', { location: { pathname: '/' } })
   vi.clearAllMocks()
   boardStates = []
+  appStates = ['/', session('A'), true, '', false]
   previousKey = undefined
+  db.auth.signOut.mockResolvedValue({ error: null })
   db.auth.getSession.mockResolvedValue({ data: { session: session('A') }, error: null })
   db.functions.invoke.mockResolvedValue({ data: { ok: true }, error: null })
 })
@@ -139,6 +150,31 @@ it.each([false, true])('completes deletion for the initiating account (manual Ap
   await vi.waitFor(() => expect(db.auth.signOut).toHaveBeenCalledWith({ scope: 'local' }))
   expect(onAccountDeleted).toHaveBeenCalledExactlyOnceWith(manual)
   expect(render('A').open).toBe(false)
+})
+
+it.each(['thrown', 'returned'])('retries only local sign-out after a %s sign-out error', async (failure) => {
+  db.functions.invoke.mockResolvedValue({ data: { ok: true, appleRevocation: 'manual_required' }, error: null })
+  if (failure === 'thrown') db.auth.signOut.mockRejectedValueOnce(new Error('Storage unavailable'))
+  else db.auth.signOut.mockResolvedValueOnce({ error: new Error('Storage unavailable') })
+
+  render('A').click('Delete account')
+  render('A').click('Delete forever')
+  await vi.waitFor(() => expect(render('A').text).toContain('Could not sign out locally. Please retry sign-out.'))
+  const view = render('A')
+  expect(view.open).toBe(false)
+  expect(view.disabled('Delete account')).toBe(true)
+  expect(view.text).toContain('Your account was deleted.')
+  expect(view.text).toContain('Follow Apple’s instructions to stop using Sign in with Apple for Notepad.')
+  expect(view.text).not.toContain('Could not delete your account. Stay signed in and try again, or email support from the Support page.')
+  view.click('Retry sign-out')
+  await vi.waitFor(() => expect(db.auth.signOut).toHaveBeenCalledTimes(2))
+  expect(db.auth.signOut).toHaveBeenNthCalledWith(1, { scope: 'local' })
+  expect(db.auth.signOut).toHaveBeenNthCalledWith(2, { scope: 'local' })
+  expect(db.functions.invoke).toHaveBeenCalledTimes(1)
+  expect(onAccountDeleted).toHaveBeenCalledExactlyOnceWith(true)
+  expect(render('A').text).toContain('Follow Apple’s instructions to stop using Sign in with Apple for Notepad.')
+  expect(render('A').disabled('Delete account')).toBe(true)
+  await vi.waitFor(() => expect(render('A').text).not.toContain('Could not sign out locally. Please retry sign-out.'))
 })
 
 it('keeps the existing manual Apple instructions visible after local sign-out', () => {
