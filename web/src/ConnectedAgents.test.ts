@@ -224,3 +224,26 @@ it.each(['http error', 'rejection'])('keeps the refreshed agent list alongside a
   })
   expect(fetchMock).toHaveBeenCalledTimes(3)
 })
+
+it.each([
+  { grants: [] },
+  { grants: [agent] },
+  { grants: [{ id: 'grant-456', clientName: 'Other agent' }] },
+])('reconciles a lost revoke response against a successful token-refresh list (%j)', async ({ grants }) => {
+  fetchMock.mockRejectedValueOnce(new Error('Response lost'))
+  render().find(node => node.props.onClick)!.props.onClick!()
+  await vi.waitFor(() => expect(error()).toBe('Could not reach the agent connector.'))
+
+  fetchMock.mockResolvedValueOnce(response(grants))
+  render('refreshed-token')
+  hooks.effect!()
+
+  await vi.waitFor(() => {
+    const view = render('refreshed-token')
+    expect(view.filter(node => node.type === 'strong').map(node => node.props.children))
+      .toEqual(grants.map(grant => grant.clientName))
+    expect(view.some(node => node.props.children === 'No connected agents.')).toBe(grants.length === 0)
+    expect(view.find(node => node.props.role === 'alert')?.props.children)
+      .toBe(grants.some(grant => grant.id === agent.id) ? 'Could not reach the agent connector.' : undefined)
+  })
+})
