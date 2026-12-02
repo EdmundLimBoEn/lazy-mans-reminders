@@ -33,7 +33,7 @@ export function createServer(session: AgentSession, env: Env): McpServer {
   server.registerTool(
     'add_reminder',
     {
-      description: 'Add a reminder. The owner is pinged by the existing insert notification.',
+      description: 'Add a reminder. A push notification is queued if the insert creates push jobs.',
       inputSchema: {
         text: z.string(),
       },
@@ -131,7 +131,7 @@ function toToolResult(result: BoardResult) {
     const payload = {
       reminder: toView(result.reminder),
       capacity: result.capacity,
-      notification: 'queued_by_insert',
+      notification: result.notificationQueued ? 'queued_by_insert' : 'not_queued',
     }
     return { content: [{ type: 'text' as const, text: JSON.stringify(payload) }] }
   }

@@ -160,7 +160,7 @@ async function addReminder(
   const prefixed = prefixAgentText({ text, agentName: session.agentName })
   if (prefixed.kind === 'invalid_text') return prefixed
 
-  const { data, error } = await supabase.rpc('add_agent_reminder', {
+  const { data, error } = await supabase.rpc('add_agent_reminder_with_notification', {
     p_user_id: session.userId,
     p_text: prefixed.text,
   })
@@ -184,11 +184,13 @@ async function addReminder(
   const written = row as ReminderSelect & {
     capacity_maximum?: number
     active_count?: number
+    notification_queued?: boolean
   }
   const maximum = effectiveMaximum(written.capacity_maximum)
   const used = typeof written.active_count === 'number' ? written.active_count : 0
   return {
     kind: 'written',
+    notificationQueued: written.notification_queued === true,
     reminder: toReminderRow(written),
     capacity: capacityFromUsed(used, maximum),
   }
