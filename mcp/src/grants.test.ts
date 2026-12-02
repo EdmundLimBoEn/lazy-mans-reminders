@@ -68,7 +68,7 @@ describe('grant ownership', () => {
       },
     } as unknown as OAuthHelpers
 
-    expect(await cleanupUserGrants(oauth, 'user-a')).toEqual({
+    expect(await cleanupUserGrants(oauth, 'user-a', setup().env)).toEqual({
       revoked: fail ? 12 : 13,
       failed: fail ? 1 : 0,
       remaining: fail ? 2 : 0,
@@ -118,7 +118,7 @@ describe('grant ownership', () => {
       grant({ id: 'grant-ok-aaaaaaa', userId: 'user-a' }),
       grant({ id: 'grant-bad-bbbbbb', userId: 'user-a' }),
     ]
-    const report = await cleanupUserGrants(oauthFor(grants, { fail: 'grant-bad-bbbbbb' }), 'user-a')
+    const report = await cleanupUserGrants(oauthFor(grants, { fail: 'grant-bad-bbbbbb' }), 'user-a', setup().env)
     expect(report.complete).toBe(false)
     expect(report.failed).toBe(1)
     expect(report.remaining).toBe(1)
