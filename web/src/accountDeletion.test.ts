@@ -3,6 +3,7 @@ import type { ReactElement, ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import App from './App'
 import Board from './Board'
+import { RoutineReminders } from './RoutineReminders'
 import { AlertDialogContent } from './components/ui/alert-dialog'
 
 const hooks = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0 }))
@@ -67,6 +68,8 @@ function render(userId: string) {
     click: (label: string) => button(label).props.onClick!(),
     disabled: (label: string) => button(label).props.disabled,
     dismiss: () => tree.find(node => typeof node.props.open === 'boolean')!.props.onOpenChange!(false),
+    hasRoutines: tree.some(node => node.type === RoutineReminders),
+    hasAgentAccess: tree.some(node => 'accessToken' in node.props),
     text: [...appTree, ...tree].map(node => node.props.children).filter(child => typeof child === 'string'),
   }
 }
@@ -204,13 +207,26 @@ it.each(['thrown', 'returned'])('retries only local sign-out after a %s sign-out
   if (failure === 'thrown') db.auth.signOut.mockRejectedValueOnce(new Error('Storage unavailable'))
   else db.auth.signOut.mockResolvedValueOnce({ error: new Error('Storage unavailable') })
 
-  render('A').click('Delete account')
+  render('A')
+  boardStates[0] = [{ id: 'reminder-1', user_id: 'A', text: 'Cached reminder', sort_order: 0, is_done: false, created_at: '' }]
+  boardStates[4] = false
+  const before = render('A')
+  expect(before.text).toContain('Cached reminder')
+  expect(before.hasRoutines).toBe(true)
+  expect(before.hasAgentAccess).toBe(true)
+  before.click('Delete account')
   render('A').click('Delete forever')
   await vi.waitFor(() => expect(render('A').text).toContain('Could not sign out locally. Please retry sign-out.'))
   const view = render('A')
   expect(view.open).toBe(false)
   expect(view.disabled('Delete account')).toBe(true)
   expect(view.text).toContain('Your account was deleted.')
+  expect(view.text).not.toContain('Cached reminder')
+  expect(view.text).not.toContain('A@example.com')
+  expect(view.text).not.toContain('Download my data')
+  expect(view.hasRoutines).toBe(false)
+  expect(view.hasAgentAccess).toBe(false)
+  expect(boardStates[0]).toEqual([])
   expect(view.text).toContain('Follow Apple’s instructions to stop using Sign in with Apple for Notepad.')
   expect(view.text).not.toContain('Could not delete your account. Stay signed in and try again, or email support from the Support page.')
   view.click('Retry sign-out')
