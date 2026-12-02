@@ -429,3 +429,30 @@ it('distinguishes same-name connections by approval time and revokes the selecte
       .toEqual([label(newer)])
   })
 })
+
+it('distinguishes otherwise identical approvals and revokes the selected second grant', async () => {
+  const first = { ...agent, redirectOrigin: 'https://example.com', createdAt: Date.parse('2026-11-20T10:15:00Z') / 1000 }
+  const second = { ...first, id: 'grant-456' }
+  const connection = `Connected ${new Date(first.createdAt * 1000).toLocaleString()}`
+  const label = `Revoke Test agent, returns to https://example.com, ${connection}`
+  const revokeLabels = () => render().filter(node => node.props.children === 'Revoke').map(node => node.props['aria-label'])
+
+  fetchMock.mockResolvedValueOnce(response([first, second]))
+  render()
+  hooks.effect!()
+  await vi.waitFor(() => {
+    expect(revokeLabels()).toEqual([`${label}, Approval 1`, `${label}, Approval 2`])
+    expect(render().filter(node => node.type === 'span').map(node => node.props.children))
+      .toEqual(expect.arrayContaining([`${connection} · Approval 1`, `${connection} · Approval 2`]))
+  })
+
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+  fetchMock.mockResolvedValueOnce(response([first]))
+  render().find(node => node.props['aria-label'] === `${label}, Approval 2`)!.props.onClick!()
+  await vi.waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/grants\/revoke$/), expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ grantId: second.id }),
+    }))
+    expect(revokeLabels()).toEqual([label])
+  })
+})
