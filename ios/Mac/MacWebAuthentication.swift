@@ -4,6 +4,8 @@ import AuthenticationServices
 @MainActor
 final class MacWebAuthentication: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let redirectURL = URL(string: "lazymansreminders://auth/callback")!
+    /// Where the emailed sign-in link lands. The page hands the code to the app through `redirectURL`.
+    static let emailLinkURL = URL(string: "https://app.notepads.dev/auth/ios")!
     private let window: NSWindow
 
     init(window: NSWindow) {

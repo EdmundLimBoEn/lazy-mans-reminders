@@ -61,7 +61,9 @@ final class MacReminderModel: ObservableObject {
         let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isBusy, let auth, !email.isEmpty else { return }
         await perform(failure: "Could not send a code.") {
-            try await auth.signInWithOTP(email: email, shouldCreateUser: false)
+            try await auth.signInWithOTP(
+                email: email, redirectTo: MacWebAuthentication.emailLinkURL, shouldCreateUser: false
+            )
             self.codeEmail = email
         }
     }
@@ -71,6 +73,19 @@ final class MacReminderModel: ObservableObject {
         guard !isBusy, let auth, let codeEmail, !code.isEmpty else { return }
         await signIn {
             _ = try await auth.verifyOTP(email: codeEmail, token: code, type: .email)
+        }
+    }
+
+    /// Finishes email sign-in when the emailed link hands the app its callback URL.
+    func handle(url: URL) async {
+        guard !isDemo, !isSignedIn, !isBusy, let auth,
+              let callback = NativeAuthCallback(url: url) else { return }
+        if callback == .error {
+            errorMessage = "Could not sign in. Request a new code."
+            return
+        }
+        await signIn {
+            _ = try await auth.session(from: url)
         }
     }
 

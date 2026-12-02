@@ -25,7 +25,7 @@ export function IosAuthHandoff({ onNavigate }: { onNavigate: (path: string) => v
   if (result.status === 'empty') {
     return (
       <StatusShell title="This sign-in link is incomplete" role="alert" onNavigate={onNavigate}>
-        <StatusText>Return to Notepad on this iPhone and request a new email link.</StatusText>
+        <StatusText>Return to Notepad and request a new email link or code.</StatusText>
       </StatusShell>
     )
   }
@@ -33,8 +33,8 @@ export function IosAuthHandoff({ onNavigate }: { onNavigate: (path: string) => v
   return (
     <StatusShell title="Open the app to finish" role="status" onNavigate={onNavigate}>
       <StatusText>
-        Email sign-in has to finish inside Notepad. Tap below to hand this link to the
-        app on this iPhone.
+        Email sign-in has to finish inside Notepad. Open the app below, or type the code from
+        the email into Notepad.
       </StatusText>
       <Button asChild className="mt-3">
         <a href={result.href}>Open Notepad</a>
