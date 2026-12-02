@@ -292,6 +292,36 @@ it.each(['http error', 'rejection'])('keeps the refreshed agent list alongside a
   expect(fetchMock).toHaveBeenCalledTimes(outcome === 'rejection' ? 4 : 3)
 })
 
+it.each([502, 504])('reconciles a revoke after gateway response %i', async status => {
+  const other = { id: 'grant-456', clientName: 'Other agent' }
+  fetchMock.mockResolvedValueOnce(response([agent, other]))
+  render()
+  hooks.effect!()
+  await vi.waitFor(() => expect(names()).toEqual(['Test agent', 'Other agent']))
+  fetchMock.mockClear()
+
+  const followUp = deferred<Response>()
+  fetchMock.mockResolvedValueOnce(new Response(null, { status }))
+  fetchMock.mockReturnValueOnce(followUp.promise)
+  render().find(node => node.props.children === 'Revoke')!.props.onClick!()
+
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+  expect(error()).toBe('Could not revoke that agent.')
+  expect(fetchMock.mock.calls).toEqual([
+    [expect.stringMatching(/\/grants\/revoke$/), expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ grantId: agent.id }),
+    })],
+    [expect.stringMatching(/\/grants$/), { headers: { Authorization: 'Bearer token' } }],
+  ])
+
+  followUp.resolve(response([other]))
+  await vi.waitFor(() => {
+    expect(names()).toEqual(['Other agent'])
+    expect(error()).toBeUndefined()
+  })
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+})
+
 it.each(['absent', 'present', 'failed'])('reconciles a lost revoke response without token rotation (%s)', async outcome => {
   const other = { id: 'grant-456', clientName: 'Other agent' }
   fetchMock.mockResolvedValueOnce(response([agent, other]))

@@ -65,6 +65,9 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
       })
       if (!response.ok) {
         reportFailure('Could not revoke that agent.')
+        if ((response.status === 502 || response.status === 504) && latestGrants.current?.some(grant => grant.id === id)) {
+          void currentLoad.current()
+        }
         return
       }
       ++readGeneration.current
