@@ -98,7 +98,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     ) async throws {
         let model = MacReminderModel(demo: state)
         try await render(
-            MacReminderView(model: model), size: NSSize(width: 380, height: 420),
+            MacReminderView(model: model) {}, size: NSSize(width: 380, height: 420),
             scheme: scheme, destination: destination
         )
     }

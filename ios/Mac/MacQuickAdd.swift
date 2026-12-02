@@ -86,7 +86,7 @@ struct MacQuickAddView: View {
             } else {
                 Text("Return to add · Esc to cancel")
                     .font(.footnote)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 16)
