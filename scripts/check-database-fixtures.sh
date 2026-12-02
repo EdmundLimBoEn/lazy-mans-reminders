@@ -91,6 +91,7 @@ latest=(
   supabase/tests/device_token_quota.sql
   supabase/tests/expired_reminder_push.sql
   supabase/tests/empty_push_dispatch.sql
+  supabase/tests/agent_reminder_notification_status.sql
   supabase/tests/live_activity_handoff.sql
   supabase/tests/push_during_account_deletion.sql
   supabase/tests/push_during_device_deregistration.sql

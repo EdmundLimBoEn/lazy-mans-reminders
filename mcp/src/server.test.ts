@@ -89,6 +89,20 @@ describe('reopen_reminder', () => {
   })
 })
 
+describe('add_reminder notification status', () => {
+  it.each([false, true])('reports queued status %s from the insert transaction', async notificationQueued => {
+    const { rpc } = setup()
+    const reminder = { ...active[0], id, text: '[Test] New' }
+    rpc.mockResolvedValue({ data: [{ ...reminder, capacity_maximum: 6, active_count: 1, notification_queued: notificationQueued }], error: null })
+    const result = await handlers.get('add_reminder')!({ text: 'New' })
+    expect(result.isError).toBeUndefined()
+    expect(JSON.parse(result.content[0].text)).toEqual({
+      reminder, capacity: { used: 1, maximum: 6, remaining: 5 },
+      notification: notificationQueued ? 'queued_by_insert' : 'not_queued',
+    })
+  })
+})
+
 describe('add_reminder capacity message', () => {
   it.each([6, 9, 16])('preserves JSON and includes plain language at a %i-line budget', async maximum => {
     const { rpc, from } = setup()
@@ -103,7 +117,7 @@ describe('add_reminder capacity message', () => {
       capacity: { used: maximum, maximum, remaining: 0 },
     })
     expect(result.content[1]).toEqual({ type: 'text', text: POST_IT_HINT })
-    expect(rpc).toHaveBeenCalledWith('add_agent_reminder', { p_user_id: session.userId, p_text: '[Test] New' })
+    expect(rpc).toHaveBeenCalledWith('add_agent_reminder_with_notification', { p_user_id: session.userId, p_text: '[Test] New' })
   })
 })
 

@@ -45,7 +45,7 @@ export type BoardSnapshot = {
 
 export type BoardOk =
   | { kind: 'snapshot'; snapshot: BoardSnapshot }
-  | { kind: 'written'; reminder: ReminderRow; capacity: Capacity }
+  | { kind: 'written'; reminder: ReminderRow; capacity: Capacity; notificationQueued: boolean }
   | { kind: 'changed'; reminder: ReminderRow }
 
 export type BoardResult = BoardOk | BoardError
