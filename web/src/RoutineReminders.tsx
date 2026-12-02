@@ -92,14 +92,14 @@ export function RoutineReminders({ userId }: { userId: string }) {
     function schedule() {
       if (stopped) return
       pending = true
-      if (inFlight) return
-      clearTimeout(timer)
+      if (inFlight || timer !== undefined) return
       timer = setTimeout(() => void refresh(), 100)
     }
 
     async function refresh() {
       if (stopped) return
       clearTimeout(timer)
+      timer = undefined
       if (inFlight) {
         pending = true
         return

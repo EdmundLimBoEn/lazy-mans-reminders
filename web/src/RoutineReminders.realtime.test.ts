@@ -38,16 +38,25 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('debounces a 50-event burst into one full-list read after the last event', async () => {
+it('refreshes at bounded intervals during sustained unrelated DELETE notifications', async () => {
   await vi.advanceTimersByTimeAsync(0)
   expect(order).toHaveBeenCalledTimes(1)
-  for (let i = 0; i < 50; i++) {
-    notify()
-    await vi.advanceTimersByTimeAsync(10)
+  const update = channel.on.mock.calls.find(([, filter]) => filter.event === 'UPDATE')![2]
+  const remove = channel.on.mock.calls.find(([, filter]) => filter.event === 'DELETE')![2]
+  update()
+  for (let batch = 0; batch < 5; batch++) {
+    for (let i = 0; i < 10; i++) {
+      remove({ old: { id: 'unrelated-routine' } })
+      await vi.advanceTimersByTimeAsync(10)
+    }
+    expect(order).toHaveBeenCalledTimes(batch + 2)
   }
-  expect(order).toHaveBeenCalledTimes(1)
   await vi.advanceTimersByTimeAsync(100)
-  expect(order).toHaveBeenCalledTimes(2)
+  expect(order).toHaveBeenCalledTimes(6)
+  // A later notification starts a new coalescing window.
+  notify()
+  await vi.advanceTimersByTimeAsync(100)
+  expect(order).toHaveBeenCalledTimes(7)
 })
 
 it.each(['success', 'database error', 'rejection'])('coalesces events during a pending read and releases the gate after %s', async (outcome) => {
@@ -72,7 +81,7 @@ it.each(['success', 'database error', 'rejection'])('coalesces events during a p
   expect(order).toHaveBeenCalledTimes(4)
 })
 
-it('cancels a debounced refresh and ignores late callbacks after cleanup', async () => {
+it('cancels a scheduled refresh and ignores late callbacks after cleanup', async () => {
   await vi.advanceTimersByTimeAsync(0)
   notify()
   cleanup()
