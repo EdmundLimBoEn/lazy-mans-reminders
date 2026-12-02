@@ -46,6 +46,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const [editText, setEditText] = useState('')
   const editFocusId = useRef<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [hasLoadedReminders, setHasLoadedReminders] = useState(false)
   const [readError, setReadError] = useState('')
   const [prefsReadError, setPrefsReadError] = useState('')
   const [actionError, setActionError] = useState<{ message: string; draftId?: string } | null>(null)
@@ -178,6 +179,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
         const refreshed = data ?? []
         appliedRead.current = sequence
         setReminders(refreshed)
+        setHasLoadedReminders(true)
         if (submittedDraft.current && refreshed.some(item => item.id === submittedDraft.current?.id)) {
           const draftId = submittedDraft.current.id
           submittedDraft.current = null
@@ -654,7 +656,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
               </Button>
             </Alert>
           )}
-          {(loading || sorted.length > 0 || !error) && (
+          {(loading || sorted.length > 0 || (hasLoadedReminders && !error)) && (
           <div className="rounded-lg border">
             {loading ? (
               <div className="empty px-4 py-12 text-center text-sm text-muted-foreground" role="status">Loading your board…</div>
