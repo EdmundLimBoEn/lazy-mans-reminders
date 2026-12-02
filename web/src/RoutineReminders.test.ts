@@ -408,10 +408,46 @@ it.each([
     else if (id === 'routine-repeat' && value === 'days') expect(update).not.toHaveBeenCalled()
     else if (id === 'routine-time') expect(update).toHaveBeenCalledWith({ local_time: value })
     else if (id === 'routine-zone') expect(update).toHaveBeenCalledWith({ timezone: value })
-    else expect(update).toHaveBeenCalledWith({ interval_days: interval, start_date: start })
+    else if (id === 'routine-days') expect(update).toHaveBeenCalledWith({ interval_days: interval })
+    else expect(update).toHaveBeenCalledWith({ start_date: start })
   } finally {
     vi.useRealTimers()
   }
+})
+
+it.each(['start date first', 'interval first'] as const)('preserves both stale editor changes (%s)', async order => {
+  let persisted = { ...routine, interval_days: 2 }
+  const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'PATCH') {
+      persisted = { ...persisted, ...JSON.parse(String(init.body)) }
+      return Response.json(persisted)
+    }
+    return Response.json([persisted])
+  })
+  const client = new PostgrestClient('https://example.test', { fetch })
+  db.from.mockImplementation(table => client.from(table))
+
+  async function openEditor(id: string, value: string) {
+    hooks.states = []
+    render()
+    await hooks.load!()
+    render().button('Edit').onClick()
+    render().change(id, value)
+    return hooks.states
+  }
+
+  const dateEditor = await openEditor('routine-start', '2026-12-01')
+  const intervalEditor = await openEditor('routine-days', '3')
+  const editors = order === 'start date first'
+    ? [dateEditor, intervalEditor] : [intervalEditor, dateEditor]
+  for (const editor of editors) {
+    hooks.states = editor
+    await render().form.onSubmit({ preventDefault() {} })
+    expect(render().alert).toBeUndefined()
+  }
+
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(2)
+  expect(persisted).toMatchObject({ interval_days: 3, start_date: '2026-12-01' })
 })
 
 it.each([
