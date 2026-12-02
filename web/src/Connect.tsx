@@ -37,13 +37,20 @@ function ConnectShell({ onNavigate, children }: { onNavigate: (path: string) => 
 export function Connect({ session, onNavigate }: { session: Session; onNavigate: (path: string) => void }) {
   const state = useMemo(() => new URLSearchParams(window.location.search).get('state') ?? '', [])
   const [summary, setSummary] = useState<ConsentSummary | null>(null)
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'blocked'>('loading')
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'blocked' | 'retryable'>('loading')
+  const [attempt, setAttempt] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     if (!state) return
     let cancelled = false
+    const retry = () => setAttempt(value => value + 1)
+    function retryableFailure() {
+      setPhase('retryable')
+      setError('Could not reach the agent connector. Stay on this page and try again.')
+      window.addEventListener('online', retry, { once: true })
+    }
     async function loadConsent() {
       setPhase('loading')
       setSummary(null)
@@ -54,6 +61,10 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
         })
         const body = await response.json().catch(() => null) as { error?: string } | null
         if (cancelled) return
+        if (response.status === 503) {
+          retryableFailure()
+          return
+        }
         const parsed = parseConsentSummary(body)
         if (!response.ok || !consentCanApprove(parsed)) {
           setSummary(parsed)
@@ -64,19 +75,15 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
         setSummary(parsed)
         setPhase('ready')
       } catch {
-        if (!cancelled) {
-          setPhase('blocked')
-          setError('Could not reach the agent connector. Stay on this page and try again.')
-          window.addEventListener('online', loadConsent, { once: true })
-        }
+        if (!cancelled) retryableFailure()
       }
     }
     void loadConsent()
     return () => {
       cancelled = true
-      window.removeEventListener('online', loadConsent)
+      window.removeEventListener('online', retry)
     }
-  }, [state, session.access_token])
+  }, [state, session.access_token, attempt])
 
   async function allow(event: FormEvent) {
     event.preventDefault()
@@ -194,6 +201,11 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
             <Button type="submit" disabled={!canAllow}>
               {busy ? 'Connecting…' : 'Allow'}
             </Button>
+            {phase === 'retryable' && (
+              <Button variant="outline" type="button" disabled={busy} onClick={() => setAttempt(value => value + 1)}>
+                Retry
+              </Button>
+            )}
             <Button variant="ghost" type="button" disabled={busy} onClick={() => void deny()}>
               Deny
             </Button>
