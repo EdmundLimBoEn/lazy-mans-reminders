@@ -166,6 +166,8 @@ struct MacReminderView: View {
                     model.useDifferentEmail()
                 }
             } else {
+#if !DIRECT_DISTRIBUTION
+                // The DMG build has no provisioning profile, so Sign in with Apple is left out.
                 SignInWithAppleButton(.signIn) { request in
                     model.configureAppleRequest(request)
                 } onCompletion: { result in
@@ -173,6 +175,7 @@ struct MacReminderView: View {
                 }
                 .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
                 .frame(height: appleButtonHeight)
+#endif
                 Button("Sign In with Google") {
                     let window = NSApp.currentEvent?.window ?? NSApp.keyWindow
                     Task { await model.signInWithGoogle(window: window) }
