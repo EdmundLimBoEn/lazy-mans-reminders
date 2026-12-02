@@ -61,6 +61,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const [deletionError, setDeletionError] = useState('')
   const [deletedAccount, setDeletedAccount] = useState<DeletedAccount | null>(null)
   const [signOutFailed, setSignOutFailed] = useState(false)
+  const accountDeleted = deletedAccount !== null
   const [exporting, setExporting] = useState(false)
   const exportGeneration = useRef(0)
   const [maxLines, setMaxLines] = useState(DEFAULT_LOCK_SCREEN_MAX_LINES)
@@ -193,6 +194,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   }, [session.user.id])
 
   useEffect(() => {
+    if (accountDeleted) return
     const preferences = prefsRead.current
     const recovery = connectionRefresh(async () => {
       if (reorderingRef.current) deferredRefreshRef.current = () => recovery.refresh()
@@ -235,7 +237,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       window.clearTimeout(reloadTimer)
       void supabase.removeChannel(channel)
     }
-  }, [load, session.user.id])
+  }, [accountDeleted, load, session.user.id])
 
   async function add(event: FormEvent) {
     event.preventDefault()
@@ -574,6 +576,14 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       return
     }
     const acknowledgement: DeletedAccount = { kind: 'notice-pending', manualAppleRevocation }
+    ++loadSequence.current
+    ++exportGeneration.current
+    submittedDraft.current = null
+    setReminders([])
+    setText('')
+    setEditingId(null)
+    setEditText('')
+    setMaxLines(DEFAULT_LOCK_SCREEN_MAX_LINES)
     setConfirmDelete(null)
     setDeletedAccount(acknowledgement)
     await finishDeletedAccountSignOut(acknowledgement)
@@ -581,12 +591,12 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
 
   return (
     <div className="board-shell mx-auto w-full max-w-2xl px-4 pb-12 sm:px-6">
-      <a
+      {!accountDeleted && <a
         className="sr-only z-50 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
         href="#board-main"
       >
         Skip to board
-      </a>
+      </a>}
       <SiteHeader onNavigate={onNavigate}>
         <ThemeToggle />
         <Button variant="ghost" size="icon-sm" type="button" aria-label="Sign out" title="Sign out" disabled={deletingAccount} onClick={() => void (deletedAccount ? finishDeletedAccountSignOut(deletedAccount) : signOut())}>
@@ -595,7 +605,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       </SiteHeader>
 
       <main className="flex flex-col gap-10 pt-8 sm:pt-12">
-        <section className="board flex flex-col gap-4" id="board-main" aria-labelledby="board-heading">
+        {!accountDeleted && <section className="board flex flex-col gap-4" id="board-main" aria-labelledby="board-heading">
           <div className="space-y-1">
             <h1 id="board-heading" className="text-2xl font-semibold tracking-tight">Your board</h1>
             <p className="board-hint text-sm leading-relaxed text-muted-foreground" id="board-hint">{POST_IT_HINT}</p>
@@ -738,19 +748,19 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
             )}
           </div>
           )}
-        </section>
+        </section>}
 
-        <RoutineReminders userId={session.user.id} />
+        {!accountDeleted && <RoutineReminders userId={session.user.id} />}
 
-        <AgentAccess userId={session.user.id} accessToken={session.access_token} />
+        {!accountDeleted && <AgentAccess userId={session.user.id} accessToken={session.access_token} />}
 
         <section className="flex flex-col gap-4" aria-labelledby="account-heading">
           <div className="space-y-1">
             <h2 id="account-heading" className="text-base font-semibold tracking-tight">Account</h2>
-            <p className="account-email truncate text-sm text-muted-foreground">{session.user.email}</p>
+            {!accountDeleted && <p className="account-email truncate text-sm text-muted-foreground">{session.user.email}</p>}
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button
+            {!accountDeleted && <Button
               variant="outline"
               size="sm"
               type="button"
@@ -759,7 +769,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
             >
               <Download aria-hidden="true" />
               {exporting ? 'Preparing…' : 'Download my data'}
-            </Button>
+            </Button>}
             <Button
               variant="outline"
               size="sm"
