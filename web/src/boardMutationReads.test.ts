@@ -35,7 +35,7 @@ vi.mock('react', async (original) => ({
 }))
 
 type Props = {
-  variant?: string; placeholder?: string; disabled?: boolean; value?: string; children?: ReactNode; session?: Session; 'aria-label'?: string; text?: string; id?: string
+  variant?: string; maxLength?: number; placeholder?: string; disabled?: boolean; value?: string; children?: ReactNode; session?: Session; 'aria-label'?: string; text?: string; id?: string
   ref?: (button: HTMLButtonElement | null) => void
   onKeyDown?: (event: { key: string }) => void
   onClick?: () => void
@@ -110,6 +110,20 @@ beforeEach(async () => {
   })
   render()
   await hooks.load!()
+})
+
+it.each(['add', 'edit'])('%s composer limits Unicode code points rather than UTF-16 code units', operation => {
+  if (operation === 'edit') control('Edit "Original"').onClick!()
+  const label = operation === 'add' ? 'New reminder' : 'Edit reminder: Original'
+  expect(control(label).maxLength).toBeUndefined()
+  for (const text of ['a'.repeat(500), '😀'.repeat(500), 'e\u0301'.repeat(250), 'a'.repeat(499) + '😀']) {
+    control(label).onChange!({ target: { value: text } })
+    expect(control(label).value).toBe(text)
+    control(label).onChange!({ target: { value: text + '😀' } })
+    expect(control(label).value).toBe(text)
+    control(label).onChange!({ target: { value: '😀' + text } })
+    expect(control(label).value).toBe(text)
+  }
 })
 
 function mutate(operation: string) {
