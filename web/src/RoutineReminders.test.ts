@@ -574,6 +574,37 @@ it('preserves an acknowledged rename when refresh fails and the next edit change
   expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get('select')).toBe('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at')
 })
 
+it('saves a revert after a committed rename loses its response', async () => {
+  let stored = { ...routine }
+  const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'PATCH') {
+      stored = { ...stored, ...JSON.parse(String(init.body)) }
+      if (stored.text === 'Renamed routine') throw new Error('Connection lost')
+      return Response.json(stored)
+    }
+    return Response.json([stored])
+  })
+  const client = new PostgrestClient('https://example.test', { fetch })
+  db.from.mockImplementation(table => client.from(table))
+  render().change('routine-text', 'Renamed routine')
+  await render().form.onSubmit({ preventDefault() {} })
+  expect(stored.text).toBe('Renamed routine')
+  expect(render().submit.children).toBe('Save routine')
+
+  stored.timezone = 'Europe/London'
+  await hooks.load!()
+  expect(render().tree.some(node => node.props.children === 'Renamed routine')).toBe(true)
+  render().change('routine-text', routine.text)
+  await render().form.onSubmit({ preventDefault() {} })
+
+  const patches = fetch.mock.calls.filter(([, init]) => init?.method === 'PATCH')
+  expect(patches.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { text: 'Renamed routine' }, { text: routine.text },
+  ])
+  expect(stored).toMatchObject({ text: routine.text, timezone: 'Europe/London' })
+  expect(render().submit.children).toBe('Add routine')
+})
+
 it('keeps a remote rename when saving only the time in an open editor', async () => {
   let stored = { ...routine, local_time: '19:00:00' }
   const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
