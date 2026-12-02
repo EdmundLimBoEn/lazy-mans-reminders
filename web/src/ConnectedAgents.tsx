@@ -107,14 +107,19 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
               : 'Connection date unknown'
             const name = grant.clientName ?? 'Unnamed agent'
             const revokeLabel = `Revoke ${name}${grant.redirectOrigin ? `, returns to ${grant.redirectOrigin}` : ''}, ${connection}`
+            return { grant, name, connection, revokeLabel }
+          }).map(({ grant, name, connection, revokeLabel }, index, rows) => {
+            const approval = rows.some(row => row.grant.id !== grant.id && row.revokeLabel === revokeLabel)
+              ? `Approval ${index + 1}`
+              : null
             return (
               <li key={grant.id} className="flex items-center justify-between gap-4 py-2 pr-2 pl-3">
                 <div className="grid min-w-0 gap-0.5">
                   <strong className="truncate text-sm font-medium">{name}</strong>
                   {grant.redirectOrigin && <span className="truncate text-xs text-muted-foreground">Returns to {grant.redirectOrigin}</span>}
-                  <span className="text-xs text-muted-foreground">{connection}</span>
+                  <span className="text-xs text-muted-foreground">{approval ? `${connection} · ${approval}` : connection}</span>
                 </div>
-                <Button aria-label={revokeLabel} variant="ghost" size="sm" className="text-destructive hover:text-destructive" type="button" disabled={busy} onClick={() => void revoke(grant.id)}>
+                <Button aria-label={approval ? `${revokeLabel}, ${approval}` : revokeLabel} variant="ghost" size="sm" className="text-destructive hover:text-destructive" type="button" disabled={busy} onClick={() => void revoke(grant.id)}>
                   Revoke
                 </Button>
               </li>
