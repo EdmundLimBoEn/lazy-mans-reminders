@@ -986,7 +986,7 @@ function hasCopy(text: string) {
 
 it.each(['empty', 'error', 'populated'] as const)('gates the empty board copy on a %s first load', async outcome => {
   hooks.states = []
-  stored = outcome === 'populated' ? [{ ...original }] : []
+  stored = outcome === 'empty' ? [] : [{ ...original }]
   const pending = deferred<Result>()
   reads = [pending]
   expect(hasCopy('Nothing to remember.')).toBe(false)
@@ -1002,6 +1002,16 @@ it.each(['empty', 'error', 'populated'] as const)('gates the empty board copy on
   expect(hasCopy('Nothing to remember.')).toBe(outcome === 'empty')
   expect(hasCopy('offline')).toBe(outcome === 'error')
   expect(displayed()).toEqual(outcome === 'populated' ? ['Original'] : [])
+  if (outcome === 'error') {
+    control('Dismiss error').onClick!()
+    expect(hasCopy('offline')).toBe(false)
+    expect(hasCopy('Nothing to remember.')).toBe(false)
+    expect(displayed()).toEqual([])
+
+    stored = []
+    await hooks.load!()
+    expect(hasCopy('Nothing to remember.')).toBe(true)
+  }
 })
 
 it.each(['reminders', 'lock_screen_prefs'] as const)('clears first-load loading when %s rejects', async table => {
