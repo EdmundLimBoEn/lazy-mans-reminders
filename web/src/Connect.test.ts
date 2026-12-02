@@ -6,7 +6,12 @@ import { expect, it, vi } from 'vitest'
 import { Connect } from './Connect'
 import { MCP_ORIGIN } from './mcp'
 
-it.each(['valid', 'expired'] as const)('rechecks consent on reconnect when the request is %s', async (result) => {
+it.each([
+  ['offline', 'valid'],
+  ['offline', 'expired'],
+  ['503', 'valid'],
+  ['503', 'expired'],
+] as const)('rechecks consent after %s when the request is %s', async (failure, result) => {
   const session = { access_token: 'test-token', user: { email: 'test@example.com' } } as Session
   const summary = {
     client: { name: 'Test agent' },
@@ -14,8 +19,9 @@ it.each(['valid', 'expired'] as const)('rechecks consent on reconnect when the r
     permissions: ['read', 'add', 'complete', 'reopen'],
   }
   const fetchConsent = vi.fn()
-    .mockRejectedValueOnce(new TypeError('Offline'))
-    .mockResolvedValueOnce(result === 'valid'
+  if (failure === 'offline') fetchConsent.mockRejectedValueOnce(new TypeError('Offline'))
+  else fetchConsent.mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }))
+  fetchConsent.mockResolvedValueOnce(result === 'valid'
       ? Response.json({ summary })
       : Response.json({ error: 'expired_state' }, { status: 400 }))
   vi.stubGlobal('fetch', fetchConsent)
@@ -29,12 +35,18 @@ it.each(['valid', 'expired'] as const)('rechecks consent on reconnect when the r
     expect(allow.disabled).toBe(true)
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not reach')
 
-    await act(async () => { window.dispatchEvent(new Event('online')) })
+    const retry = [...container.querySelectorAll('button')].find(button => button.textContent === 'Retry')!
+    expect(retry.disabled).toBe(false)
+    await act(async () => {
+      if (failure === '503') retry.click()
+      else window.dispatchEvent(new Event('online'))
+    })
     expect(fetchConsent).toHaveBeenCalledTimes(2)
     expect(fetchConsent).toHaveBeenLastCalledWith(`${MCP_ORIGIN}/consent?state=test-state`, {
       headers: { Authorization: 'Bearer test-token' },
     })
     expect(allow.disabled).toBe(result === 'expired')
+    expect([...container.querySelectorAll('button')].some(button => button.textContent === 'Retry')).toBe(false)
     const alert = container.querySelector('[role="alert"]')
     if (result === 'expired') expect(alert?.textContent).toContain('expired')
     else expect(alert).toBeNull()
