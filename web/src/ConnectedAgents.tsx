@@ -83,6 +83,21 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
     }
   }
 
+  const firstIdByLabel = new Map<string, string>()
+  const duplicateLabels = new Set<string>()
+  const rows = (grants ?? []).map(grant => {
+    const connectedAt = new Date(grant.createdAt * 1000)
+    const connection = grant.createdAt > 0 && Number.isFinite(connectedAt.getTime())
+      ? `Connected ${connectedAt.toLocaleString()}`
+      : 'Connection date unknown'
+    const name = grant.clientName ?? 'Unnamed agent'
+    const revokeLabel = `Revoke ${name}${grant.redirectOrigin ? `, returns to ${grant.redirectOrigin}` : ''}, ${connection}`
+    const firstId = firstIdByLabel.get(revokeLabel)
+    if (firstId === undefined) firstIdByLabel.set(revokeLabel, grant.id)
+    else if (firstId !== grant.id) duplicateLabels.add(revokeLabel)
+    return { grant, name, connection, revokeLabel }
+  })
+
   return (
     <div className="connected-agents flex flex-col gap-3" aria-busy={grants === null && !listError}>
       <div className="space-y-1">
@@ -100,18 +115,8 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
         <p className="connected-empty rounded-lg border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">No connected agents.</p>
       ) : (
         <ul className="agent-token-list divide-y rounded-lg border" aria-label="Connected agents">
-          {grants.map((grant) => {
-            const connectedAt = new Date(grant.createdAt * 1000)
-            const connection = grant.createdAt > 0 && Number.isFinite(connectedAt.getTime())
-              ? `Connected ${connectedAt.toLocaleString()}`
-              : 'Connection date unknown'
-            const name = grant.clientName ?? 'Unnamed agent'
-            const revokeLabel = `Revoke ${name}${grant.redirectOrigin ? `, returns to ${grant.redirectOrigin}` : ''}, ${connection}`
-            return { grant, name, connection, revokeLabel }
-          }).map(({ grant, name, connection, revokeLabel }, index, rows) => {
-            const approval = rows.some(row => row.grant.id !== grant.id && row.revokeLabel === revokeLabel)
-              ? `Approval ${index + 1}`
-              : null
+          {rows.map(({ grant, name, connection, revokeLabel }, index) => {
+            const approval = duplicateLabels.has(revokeLabel) ? `Approval ${index + 1}` : null
             return (
               <li key={grant.id} className="flex items-center justify-between gap-4 py-2 pr-2 pl-3">
                 <div className="grid min-w-0 gap-0.5">
