@@ -200,7 +200,7 @@ describe('revocation during refresh', () => {
     expect((await refresh()).status).toBe(400)
   })
 
-  it('reports incomplete account cleanup while a revoked grant record remains in KV', async () => {
+  it('retries incomplete account cleanup after grant storage recovers', async () => {
     const { post, env, kv, grantId } = await authorize()
     const grantKey = `grant:${USER_ID}:${grantId}`
     const deleteKey = env.OAUTH_KV.delete.bind(env.OAUTH_KV)
@@ -218,9 +218,8 @@ describe('revocation during refresh', () => {
     }
 
     deleteRecord.mockRestore()
-    expect((await post(HOST, '/grants/revoke', { grantId })).status).toBe(200)
-    expect(kv.has(grantKey)).toBe(false)
     const response = await cleanup()
+    expect(kv.has(grantKey)).toBe(false)
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ complete: true, remaining: 0 })
   })

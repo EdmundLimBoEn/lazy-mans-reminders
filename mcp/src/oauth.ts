@@ -8,7 +8,7 @@ import {
   denialRedirect,
 } from './consent'
 import { retryGrantDeletion } from './grantState'
-import { cleanupUserGrants, countStoredUserGrants, describeGrants, listAllUserGrants, revokeUserGrant } from './grants'
+import { cleanupUserGrants, describeGrants, listAllUserGrants, revokeUserGrant } from './grants'
 import { readJsonBody } from './jsonBody'
 import { redirectUriAllowed } from './redirects'
 import type { BoundProps } from './session'
@@ -347,9 +347,7 @@ async function cleanupGrants(request: Request, env: Env, deps: IdentityDeps): Pr
   const oauth = oauthHelpers(env)
   if (!oauth) return json({ error: 'server_misconfigured', complete: false }, 500, cors)
   try {
-    const report = await cleanupUserGrants(oauth, user.id)
-    report.remaining = Math.max(report.remaining, await countStoredUserGrants(env.OAUTH_KV, user.id))
-    report.complete = report.complete && report.remaining === 0
+    const report = await cleanupUserGrants(oauth, user.id, env)
     return json(report, report.complete ? 200 : 503, cors)
   } catch (error) {
     console.error('grant cleanup failed', error instanceof Error ? error.name : 'error')

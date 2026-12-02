@@ -1,5 +1,6 @@
 import type { GrantSummary, OAuthHelpers } from '@cloudflare/workers-oauth-provider'
 import { displayName } from './consent'
+import { retryGrantDeletion } from './grantState'
 import { redirectOrigin } from './redirects'
 
 const PAGE_SIZE = 100
@@ -94,14 +95,15 @@ export async function revokeUserGrant(
   return 'not_found'
 }
 
-/** Count backing records, including grants hidden by durable revocation markers. */
-export async function countStoredUserGrants(kv: KVNamespace, userId: string): Promise<number> {
+/** List backing records, including grants hidden by durable revocation markers. */
+async function listStoredUserGrantIds(kv: KVNamespace, userId: string): Promise<string[]> {
+  const prefix = `grant:${userId}:`
   let cursor: string | undefined
-  let count = 0
+  const ids: string[] = []
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const result = await kv.list({ prefix: `grant:${userId}:`, limit: PAGE_SIZE, cursor })
-    count += result.keys.length
-    if (result.list_complete) return count
+    const result = await kv.list({ prefix, limit: PAGE_SIZE, cursor })
+    ids.push(...result.keys.map(({ name }) => name.slice(prefix.length)))
+    if (result.list_complete) return ids
     cursor = result.cursor
   }
   throw new Error('Grant record listing did not terminate')
@@ -112,21 +114,31 @@ export async function countStoredUserGrants(kv: KVNamespace, userId: string): Pr
  * sibling fails, then the index is re-read. `complete` is true only when
  * nothing failed and nothing remains.
  */
-export async function cleanupUserGrants(oauth: OAuthHelpers, userId: string): Promise<CleanupReport> {
+export async function cleanupUserGrants(oauth: OAuthHelpers, userId: string, env: Env): Promise<CleanupReport> {
   const grants = await listAllUserGrants(oauth, userId)
+  const visibleIds = new Set(grants.map(({ id }) => id))
+  const storedIds = await listStoredUserGrantIds(env.OAUTH_KV, userId)
+  const ids = [...new Set([...visibleIds, ...storedIds])]
   let next = 0
   let failed = 0
-  await Promise.all(Array.from({ length: Math.min(REVOCATION_CONCURRENCY, grants.length) }, async () => {
-    while (next < grants.length) {
-      const grant = grants[next++]
+  let revoked = 0
+  await Promise.all(Array.from({ length: Math.min(REVOCATION_CONCURRENCY, ids.length) }, async () => {
+    while (next < ids.length) {
+      const id = ids[next++]
       try {
-        await oauth.revokeGrant(grant.id, userId)
+        if (visibleIds.has(id)) {
+          await oauth.revokeGrant(id, userId)
+          revoked += 1
+        } else if (await retryGrantDeletion(env, userId, id)) {
+          revoked += 1
+        }
       } catch {
         failed += 1
       }
     }
   }))
-  const revoked = grants.length - failed
-  const remaining = (await listAllUserGrants(oauth, userId)).length
+  const visibleRemaining = (await listAllUserGrants(oauth, userId)).length
+  const storedRemaining = (await listStoredUserGrantIds(env.OAUTH_KV, userId)).length
+  const remaining = Math.max(visibleRemaining, storedRemaining)
   return { revoked, failed, remaining, complete: failed === 0 && remaining === 0 }
 }
