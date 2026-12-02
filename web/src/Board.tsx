@@ -872,7 +872,10 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
   const loadSequence = useRef(0)
   const operationInFlight = useRef(false)
 
+  const pendingRevocations = useRef(new Set<string>())
+
   const load = useCallback(async (revokedId?: string) => {
+    if (revokedId) pendingRevocations.current.add(revokedId)
     const sequence = ++loadSequence.current
     try {
       const { data, error: fetchError } = await supabase
@@ -886,9 +889,9 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
         setListError(fetchError.message)
       } else {
         setTokens(data ?? [])
-        if (revokedId && !data?.some(token => token.id === revokedId)) {
-          setMinted(current => current?.id === revokedId ? null : current)
-        }
+        const reconciledRevocations = pendingRevocations.current
+        pendingRevocations.current = new Set()
+        setMinted(current => current && reconciledRevocations.has(current.id) && !data?.some(token => token.id === current.id) ? null : current)
         setListError('')
       }
     } catch (error) {

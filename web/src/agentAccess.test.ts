@@ -526,3 +526,30 @@ it.each([false, true])('refreshes after a lost revoke response and removes the r
   expect(db.rpc.mock.calls.filter(([method]) => method === 'revoke_agent_token')).toEqual([['revoke_agent_token', { p_id: key.id }]])
   expect(alert()).toBe('revoke response lost')
 })
+
+it.each([false, true])('reconciles the copy panel after retrying a failed revoke refresh (key still active: %s)', async stillActive => {
+  mockFrom()
+  const mintedList = deferred<ListResult>()
+  lists.push(mintedList)
+  db.rpc.mockResolvedValueOnce({ data: `lmr_${key.id}_placeholder`, error: null })
+  const pending = keyHandlers().mint()
+  mintedList.resolve({ data: [key], error: null })
+  await pending
+
+  const refresh = deferred<ListResult>()
+  lists.push(refresh)
+  db.rpc.mockRejectedValueOnce(new Error('revoke response lost'))
+  render().find(node => node.props.children === 'Revoke')!.props.onClick!()
+  refresh.reject(new Error('refresh failed'))
+  const retryButton = () => render().find(node => node.props.children === 'Retry key list')
+  await vi.waitFor(() => expect(retryButton()?.props.disabled).toBe(false))
+
+  const retry = deferred<ListResult>()
+  lists.push(retry)
+  retryButton()!.props.onClick!()
+  retry.resolve({ data: stillActive ? [key] : [], error: null })
+  await vi.waitFor(() => expect(retryButton()).toBeUndefined())
+  expect(names()).toEqual(stillActive ? [key.name] : [])
+  expect(render().some(node => node.props['aria-label'] === 'New agent token')).toBe(stillActive)
+  expect(db.rpc).toHaveBeenCalledTimes(2)
+})
