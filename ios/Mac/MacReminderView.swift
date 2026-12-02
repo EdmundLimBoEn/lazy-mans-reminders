@@ -34,6 +34,13 @@ struct MacReminderView: View {
                 .accessibilityHint("Checks for changes on your board")
                 .keyboardShortcut("r")
                 .disabled(model.isBusy || model.isDemo)
+                if let onOpenSettings {
+                    Button(action: onOpenSettings) {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("Settings")
+                    .accessibilityHint("Choose the quick add shortcut")
+                }
             }
 
             if !model.hasLoaded {
@@ -58,9 +65,6 @@ struct MacReminderView: View {
                         .disabled(model.isBusy)
                 }
                 Link("Open web board", destination: webBoardURL)
-                if let onOpenSettings {
-                    Button("Settings…", action: onOpenSettings)
-                }
                 Spacer()
                 Button("Quit Notepad") { NSApplication.shared.terminate(nil) }
                     .keyboardShortcut("q")
