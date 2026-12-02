@@ -200,6 +200,31 @@ describe('revocation during refresh', () => {
     expect((await refresh()).status).toBe(400)
   })
 
+  it('reports incomplete account cleanup while a revoked grant record remains in KV', async () => {
+    const { post, env, kv, grantId } = await authorize()
+    const grantKey = `grant:${USER_ID}:${grantId}`
+    const deleteKey = env.OAUTH_KV.delete.bind(env.OAUTH_KV)
+    const deleteRecord = vi.spyOn(env.OAUTH_KV, 'delete').mockImplementation(async (key) => {
+      if (key === grantKey) throw new Error('KV unavailable')
+      await deleteKey(key)
+    })
+    const cleanup = () => post(HOST, '/account/grants/cleanup', {})
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await cleanup()
+      expect(response.status).toBe(503)
+      expect(await response.json()).toMatchObject({ complete: false, remaining: 1 })
+      expect(kv.has(grantKey)).toBe(true)
+    }
+
+    deleteRecord.mockRestore()
+    expect((await post(HOST, '/grants/revoke', { grantId })).status).toBe(200)
+    expect(kv.has(grantKey)).toBe(false)
+    const response = await cleanup()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ complete: true, remaining: 0 })
+  })
+
   it('denies an individually revoked access token despite stale KV while preserving its grant and sibling tokens', async () => {
     const { post, kv, tokens, client_id, refresh, access } = await authorize()
     const rotated = await refresh()
