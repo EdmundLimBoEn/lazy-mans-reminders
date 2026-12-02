@@ -456,3 +456,22 @@ it('distinguishes otherwise identical approvals and revokes the selected second 
     expect(revokeLabels()).toEqual([label])
   })
 })
+
+it('renders distinct approval labels with linear grant ID reads', () => {
+  const count = 256
+  let idReads = 0
+  hooks.states[0] = Array.from({ length: count }, (_, index) => ({
+    ...agent,
+    get id() {
+      idReads++
+      return `grant-${index}`
+    },
+    clientName: `Agent ${index}`,
+    createdAt: 0,
+  }))
+
+  const labels = render().filter(node => node.props.children === 'Revoke').map(node => node.props['aria-label'])
+  expect(labels).toEqual(Array.from({ length: count }, (_, index) =>
+    `Revoke Agent ${index}, Connection date unknown`))
+  expect(idReads).toBeLessThanOrEqual(count * 3)
+})
