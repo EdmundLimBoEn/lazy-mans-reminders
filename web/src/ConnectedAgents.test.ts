@@ -271,17 +271,60 @@ it.each(['http error', 'rejection'])('keeps the refreshed agent list alongside a
   const revokeError = outcome === 'http error'
     ? 'Could not revoke that agent.' : 'Could not reach the agent connector.'
   if (outcome === 'http error') revoke.resolve(new Response(null, { status: 503 }))
-  else revoke.reject(new Error('Offline'))
-  await vi.waitFor(() => expect(error()).toBe(revokeError))
+  else {
+    fetchMock.mockResolvedValueOnce(response([agent, newlyConnected]))
+    revoke.reject(new Error('Offline'))
+  }
+  await vi.waitFor(() => expect(render('refreshed-token').find(node => node.props.role === 'alert')?.props.children).toBe(revokeError))
 
-  fresh.resolve(response([agent, newlyConnected]))
+  fresh.resolve(response(outcome === 'rejection' ? [agent] : [agent, newlyConnected]))
+  if (outcome === 'rejection') {
+    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/grants$/), {
+      headers: { Authorization: 'Bearer refreshed-token' },
+    })
+  }
   await vi.waitFor(() => {
     const view = render('refreshed-token')
     expect(view.filter(node => node.type === 'strong').map(node => node.props.children)).toEqual(['Test agent', 'New agent'])
     expect(view.find(node => node.props.role === 'alert')?.props.children).toBe(revokeError)
     expect(view.filter(node => node.props.onClick).every(node => !node.props.disabled)).toBe(true)
   })
-  expect(fetchMock).toHaveBeenCalledTimes(3)
+  expect(fetchMock).toHaveBeenCalledTimes(outcome === 'rejection' ? 4 : 3)
+})
+
+it.each(['absent', 'present', 'failed'])('reconciles a lost revoke response without token rotation (%s)', async outcome => {
+  const other = { id: 'grant-456', clientName: 'Other agent' }
+  fetchMock.mockResolvedValueOnce(response([agent, other]))
+  render()
+  hooks.effect!()
+  await vi.waitFor(() => expect(names()).toEqual(['Test agent', 'Other agent']))
+
+  const followUp = deferred<Response>()
+  fetchMock.mockRejectedValueOnce(new Error('Response lost'))
+  fetchMock.mockReturnValueOnce(followUp.promise)
+  render().find(node => node.props.children === 'Revoke')!.props.onClick!()
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
+  expect(names()).toEqual(['Test agent', 'Other agent'])
+  expect(error()).toBe('Could not reach the agent connector.')
+  expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/grants$/), {
+    headers: { Authorization: 'Bearer token' },
+  })
+
+  if (outcome === 'failed') followUp.reject(new Error('Offline'))
+  else followUp.resolve(response(outcome === 'absent' ? [other] : [agent, other]))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const view = render()
+  expect(names()).toEqual(outcome === 'absent' ? ['Other agent'] : ['Test agent', 'Other agent'])
+  expect(view.filter(node => node.props.children === 'Revoke').map(node => node.props['aria-label']))
+    .toEqual(outcome === 'absent' ? [expect.stringContaining('Other agent')] : [expect.stringContaining('Test agent'), expect.stringContaining('Other agent')])
+  expect(view.filter(node => node.props.role === 'alert').map(node => node.props.children)).toEqual(
+    outcome === 'absent' ? [] : outcome === 'failed'
+      ? ['Could not load connected agents.', 'Could not reach the agent connector.']
+      : ['Could not reach the agent connector.'],
+  )
+  expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')).toEqual([
+    [expect.stringMatching(/\/grants\/revoke$/), expect.objectContaining({ body: JSON.stringify({ grantId: agent.id }) })],
+  ])
 })
 
 it.each([
@@ -290,6 +333,7 @@ it.each([
   { grants: [{ id: 'grant-456', clientName: 'Other agent' }] },
 ])('reconciles a lost revoke response against a successful token-refresh list (%j)', async ({ grants }) => {
   fetchMock.mockRejectedValueOnce(new Error('Response lost'))
+  fetchMock.mockResolvedValueOnce(response([agent]))
   render().find(node => node.props.onClick)!.props.onClick!()
   await vi.waitFor(() => expect(error()).toBe('Could not reach the agent connector.'))
 

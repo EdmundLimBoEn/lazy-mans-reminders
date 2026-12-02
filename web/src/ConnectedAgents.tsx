@@ -72,6 +72,9 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
       void currentLoad.current()
     } catch {
       reportFailure('Could not reach the agent connector.')
+      if (latestGrants.current?.some(grant => grant.id === id)) {
+        void currentLoad.current()
+      }
     } finally {
       setBusy(false)
     }
