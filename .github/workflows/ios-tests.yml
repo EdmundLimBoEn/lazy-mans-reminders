@@ -191,7 +191,7 @@ jobs:
           screenshots=$(mktemp -d "${RUNNER_TEMP}/notepad-mac-screenshots.XXXXXX")
           app="${RUNNER_TEMP}/notepad-mac/Build/Products/Debug/NotepadMac.app"
           "${app}/Contents/MacOS/NotepadMac" -demo -snapshot "${screenshots}/board.png"
-          for name in board board-dark board-signed-out board-full; do
+          for name in board board-dark board-signed-out board-full board-quick-add board-quick-add-dark board-shortcut-setup; do
             test -s "${screenshots}/${name}.png"
           done
           printf 'NOTEPAD_MAC_SCREENSHOTS=%s\n' "$screenshots" >> "$GITHUB_ENV"

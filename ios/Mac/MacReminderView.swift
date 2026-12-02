@@ -4,6 +4,7 @@ import SwiftUI
 
 struct MacReminderView: View {
     @ObservedObject var model: MacReminderModel
+    var onOpenSettings: (() -> Void)?
     @State private var draft = ""
     @State private var email = ""
     @State private var code = ""
@@ -57,6 +58,9 @@ struct MacReminderView: View {
                         .disabled(model.isBusy)
                 }
                 Link("Open web board", destination: webBoardURL)
+                if let onOpenSettings {
+                    Button("Settings…", action: onOpenSettings)
+                }
                 Spacer()
                 Button("Quit Notepad") { NSApplication.shared.terminate(nil) }
                     .keyboardShortcut("q")
