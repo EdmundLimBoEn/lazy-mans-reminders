@@ -1150,7 +1150,7 @@ it.each(['create', 'update', 'pause', 'resume', 'delete'].flatMap(operation =>
   }
 })
 
-it.each(['before', 'during'] as const)('replaces a subscription read superseded %s a failed edit', async timing => {
+it.each(['before', 'during', 'without overlap'] as const)('reconciles a failed edit with a subscription read: %s', async timing => {
   vi.useFakeTimers()
   vi.stubGlobal('window', new EventTarget())
   let notify!: () => void
@@ -1192,6 +1192,41 @@ it.each(['before', 'during'] as const)('replaces a subscription read superseded 
     expect(view.submit.children).toBe('Save routine')
     expect(view.alert).toBe('Validation failed')
     expect(update).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(db.from).toHaveBeenCalledTimes(callsBeforeFailure + 1)
+  } finally {
+    if (typeof cleanup === 'function') cleanup()
+    vi.useRealTimers()
+  }
+})
+
+it('reconciles a committed pause after its response rejects without a realtime event', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', new EventTarget())
+  const channel = { on: vi.fn(() => channel), subscribe: vi.fn(() => channel) }
+  db.channel.mockReturnValue(channel)
+  render()
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    const write = deferred<never>()
+    const query = { eq: vi.fn() }
+    query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult(write.promise))
+    const update = vi.fn(() => query)
+    db.from.mockReturnValueOnce({ update })
+    render().button('Pause').onClick()
+    const callsBeforeFailure = db.from.mock.calls.length
+    mockRead(Promise.resolve({ data: [{ ...routine, enabled: false }], error: null }))
+    write.reject(new Error('Connection lost'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(render().alert).toBe('Connection lost')
+    await vi.advanceTimersByTimeAsync(100)
+    const view = render()
+    expect(view.button('Resume').disabled).toBe(false)
+    expect(view.text.value).toBe('Keep my draft')
+    expect(view.submit.children).toBe('Save routine')
+    expect(view.alert).toBe('Connection lost')
+    expect(update).toHaveBeenCalledExactlyOnceWith({ enabled: false })
     await vi.advanceTimersByTimeAsync(1000)
     expect(db.from).toHaveBeenCalledTimes(callsBeforeFailure + 1)
   } finally {

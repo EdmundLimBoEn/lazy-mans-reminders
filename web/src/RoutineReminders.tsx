@@ -50,7 +50,6 @@ export function RoutineReminders({ userId }: { userId: string }) {
   const draftRevision = useRef(0)
   const createId = useRef<string | null>(null)
   const readGeneration = useRef(0)
-  const pendingRead = useRef<number | null>(null)
   const scheduleRefresh = useRef<(() => void) | null>(null)
   const routineRows = useMemo(() => routines.map(routine => ({
     routine,
@@ -63,7 +62,6 @@ export function RoutineReminders({ userId }: { userId: string }) {
 
   const load = useCallback(async (fallbackMessage?: string) => {
     const generation = ++readGeneration.current
-    pendingRead.current = generation
     try {
       const { data, error } = await supabase.from('routine_reminders')
         .select(routineColumns)
@@ -81,7 +79,6 @@ export function RoutineReminders({ userId }: { userId: string }) {
         setReadError(error instanceof Error ? error.message : fallbackMessage ?? String(error))
       }
     } finally {
-      if (pendingRead.current === generation) pendingRead.current = null
       if (generation === readGeneration.current) setLoading(false)
     }
   }, [userId])
@@ -137,9 +134,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   }, [load, userId])
 
   function invalidateRead() {
-    const superseded = pendingRead.current === readGeneration.current
     readGeneration.current += 1
-    return superseded
   }
 
   function reset() {
@@ -160,7 +155,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
     setBusy(true)
     setMutationError('')
     const submittedRevision = draftRevision.current
-    let supersededRead = false
+    let attemptedWrite = false
     let succeeded = false
     try {
       const schedule = {
@@ -186,7 +181,8 @@ export function RoutineReminders({ userId }: { userId: string }) {
         }
       }
       // Reads started before this write must not restore an older snapshot.
-      supersededRead = invalidateRead()
+      attemptedWrite = true
+      invalidateRead()
       let result
       try {
         if (editingId) {
@@ -200,7 +196,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
         }
       } finally {
         // Invalidate reads started during the write, before reconciliation begins.
-        supersededRead = invalidateRead() || supersededRead
+        invalidateRead()
       }
       const { data, error } = result
       if (error) setMutationError(error.message)
@@ -220,14 +216,14 @@ export function RoutineReminders({ userId }: { userId: string }) {
     } catch (error) {
       setMutationError(error instanceof Error ? error.message : 'Could not save routine')
     } finally {
-      if (!succeeded && supersededRead) scheduleRefresh.current?.()
+      if (attemptedWrite && !succeeded) scheduleRefresh.current?.()
       setBusy(false)
     }
   }
 
   async function change(routine: Routine, remove: boolean) {
     // Reads started before this write must not restore an older snapshot.
-    let supersededRead = invalidateRead()
+    invalidateRead()
     let succeeded = false
     setBusy(true)
     setMutationError('')
@@ -242,7 +238,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
             .select('id,enabled,next_run_at').single()
       } finally {
         // Invalidate reads started during the write, before reconciliation begins.
-        supersededRead = invalidateRead() || supersededRead
+        invalidateRead()
       }
       const { data, error } = result
       if (error) setMutationError(error.message)
@@ -260,7 +256,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
     } catch (error) {
       setMutationError(error instanceof Error ? error.message : 'Could not update routine')
     } finally {
-      if (!succeeded && supersededRead) scheduleRefresh.current?.()
+      if (!succeeded) scheduleRefresh.current?.()
       setBusy(false)
     }
   }
