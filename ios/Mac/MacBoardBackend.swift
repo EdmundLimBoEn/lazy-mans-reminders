@@ -53,21 +53,23 @@ final class MacSupabaseBoard: MacBoardBackend {
             throw error
         }
         try await prepareStore(for: session)
-        return try await store.refresh(
-            performMaintenance: performMaintenance, refreshAuthentication: false
-        )
+        return try await MacClockSkewRetry.run {
+            try await store.refresh(
+                performMaintenance: performMaintenance, refreshAuthentication: false
+            )
+        }
     }
 
     func add(_ text: String) async throws -> [Reminder] {
         let session = try await auth.session
         try await prepareStore(for: session)
-        return try await store.create(text: text)
+        return try await MacClockSkewRetry.run { try await store.create(text: text) }
     }
 
     func complete(_ id: UUID) async throws -> [Reminder] {
         let session = try await auth.session
         try await prepareStore(for: session)
-        return try await store.markDone(id: id)
+        return try await MacClockSkewRetry.run { try await store.markDone(id: id) }
     }
 
     func signOut() async {

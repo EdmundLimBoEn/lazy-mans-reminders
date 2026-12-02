@@ -19,6 +19,7 @@ final class MacReminderModel: ObservableObject {
     private let backend: any MacBoardBackend
     private let auth: AuthClient?
     private var pendingAppleNonce: String?
+    private var liveRefreshTask: Task<Void, Never>?
 
     convenience init() {
 #if DEBUG
@@ -47,6 +48,30 @@ final class MacReminderModel: ObservableObject {
         hasBoard = isSignedIn
     }
 #endif
+
+    /// The menu bar glance: how many reminders are on the board, the same set the iPhone
+    /// Live Activity lists. Nil when there is nothing to count.
+    var menuBarCount: Int? {
+        guard isSignedIn, hasBoard, !reminders.isEmpty else { return nil }
+        return reminders.count
+    }
+
+    /// Keeps the board current while the popover is closed, so the menu bar count stays live.
+    func startLiveRefresh(interval: Duration = .seconds(30)) {
+        guard !isDemo, liveRefreshTask == nil else { return }
+        liveRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self else { return }
+                if self.isSignedIn { await self.refresh(performMaintenance: false) }
+            }
+        }
+    }
+
+    func stopLiveRefresh() {
+        liveRefreshTask?.cancel()
+        liveRefreshTask = nil
+    }
 
     var isFull: Bool { ReminderBoardLimits.isAtCapacity(reminders.count) }
 

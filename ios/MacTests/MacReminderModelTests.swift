@@ -52,6 +52,49 @@ final class MacReminderModelTests: XCTestCase {
     }
 
     @MainActor
+    func testMenuBarCountIsNilUntilTheBoardHasReminders() async {
+        let empty = MacReminderModel(backend: TestBoard())
+        XCTAssertNil(empty.menuBarCount)
+        await empty.refresh()
+        XCTAssertNil(empty.menuBarCount)
+
+        let model = MacReminderModel(backend: TestBoard(count: 4))
+        XCTAssertNil(model.menuBarCount)
+        await model.refresh()
+        XCTAssertEqual(model.menuBarCount, 4)
+        await model.signOut()
+        XCTAssertNil(model.menuBarCount)
+    }
+
+    @MainActor
+    func testLiveRefreshKeepsPollingWhileSignedInUntilStopped() async throws {
+        let backend = TestBoard(count: 2)
+        let model = MacReminderModel(backend: backend)
+        await model.refresh()
+        let before = backend.refreshes
+
+        model.startLiveRefresh(interval: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertGreaterThan(backend.refreshes, before + 1)
+
+        model.stopLiveRefresh()
+        try await Task.sleep(for: .milliseconds(100))
+        let stopped = backend.refreshes
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(backend.refreshes, stopped)
+    }
+
+    @MainActor
+    func testLiveRefreshDoesNothingWhileSignedOut() async throws {
+        let backend = TestBoard(count: 2)
+        let model = MacReminderModel(backend: backend)
+        model.startLiveRefresh(interval: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(200))
+        model.stopLiveRefresh()
+        XCTAssertEqual(backend.refreshes, 0)
+    }
+
+    @MainActor
     func testCompleteRemovesTheReminderAndFreesSpace() async throws {
         let backend = TestBoard(count: 16)
         let model = MacReminderModel(backend: backend)
@@ -129,6 +172,7 @@ private final class TestBoard: MacBoardBackend {
     private(set) var hasSession = true
     private(set) var added: [String] = []
     private(set) var signOuts = 0
+    private(set) var refreshes = 0
     var failure: (any Error)?
 
     init(count: Int = 0) {
@@ -138,6 +182,7 @@ private final class TestBoard: MacBoardBackend {
     }
 
     func refresh(performMaintenance: Bool) async throws -> [Reminder] {
+        refreshes += 1
         if let failure { throw failure }
         return reminders
     }
