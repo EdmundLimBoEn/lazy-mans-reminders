@@ -977,6 +977,38 @@ it('retries failed initial and subscription reads while online without changing 
   }
 })
 
+it('refreshes the owner list after a primary-key-only deletion in another tab', async () => {
+  vi.stubGlobal('window', new EventTarget())
+  const channel = { on: vi.fn().mockReturnThis(), subscribe: vi.fn().mockReturnThis() }
+  db.channel.mockReturnValue(channel)
+  const otherRoutine = { ...routine, id: 'routine-2', text: 'Remaining routine' }
+  let rows = [routine, otherRoutine]
+  const eq = vi.fn(() => ({ order: async () => ({ data: rows, error: null }) }))
+  db.from.mockReturnValue({ select: () => ({ eq }) })
+
+  render()
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    const visibleIds = () => render().tree.filter(node => node.type === 'li').map(row => row.key)
+    await vi.waitFor(() => expect(visibleIds()).toEqual([routine.id, otherRoutine.id]))
+    const ownerFilter = { schema: 'public', table: 'routine_reminders', filter: 'user_id=eq.user-1' }
+    for (const event of ['INSERT', 'UPDATE']) {
+      expect(channel.on).toHaveBeenCalledWith('postgres_changes', { ...ownerFilter, event }, expect.any(Function))
+    }
+    const deletion = channel.on.mock.calls.find(([, filter]) =>
+      filter.event === 'DELETE' && filter.table === 'routine_reminders' && !filter.filter)
+    expect(deletion).toBeDefined()
+
+    rows = [otherRoutine]
+    deletion![2]({ eventType: 'DELETE', old: { id: routine.id }, new: {} })
+    await vi.waitFor(() => expect(visibleIds()).toEqual([otherRoutine.id]))
+    expect(eq).toHaveBeenLastCalledWith('user_id', 'user-1')
+    expect(render().text.value).toBe('Keep my draft')
+  } finally {
+    if (typeof cleanup === 'function') cleanup()
+  }
+})
+
 it.each(['SUBSCRIBED', 'online'])('recovers a failed read on %s and removes recovery listeners on cleanup', async trigger => {
   const browser = new EventTarget()
   vi.stubGlobal('window', browser)
