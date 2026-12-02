@@ -47,6 +47,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   const reminderInputRef = useRef<HTMLInputElement>(null)
   const editStart = useRef<EditValues | null>(null)
   const attemptedEdits = useRef(new Set<keyof EditValues>())
+  const reconciledRows = useRef<Routine[] | null>(null)
   const draftRevision = useRef(0)
   const createId = useRef<string | null>(null)
   const readGeneration = useRef(0)
@@ -71,6 +72,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       else {
         setReadError('')
         const refreshed = data ?? []
+        reconciledRows.current = refreshed
         setRoutines(refreshed)
         setEditingId(id => id && refreshed.some(routine => routine.id === id) ? id : null)
       }
@@ -138,6 +140,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   }, [load, userId])
 
   function invalidateRead() {
+    reconciledRows.current = null
     readGeneration.current += 1
   }
 
@@ -173,11 +176,12 @@ export function RoutineReminders({ userId }: { userId: string }) {
       const patch: Partial<EditValues> = {}
       if (editingId) {
         const original = editStart.current!
-        const current = routines.find(row => row.id === editingId)
+        const current = reconciledRows.current?.find(row => row.id === editingId)
         // Previously attempted fields may have committed despite a lost response.
         // Untouched fields still use the opening snapshot to preserve remote edits.
         function include<K extends keyof EditValues>(key: K, currentValue: EditValues[K] | undefined) {
-          const baseline = attemptedEdits.current.has(key) && currentValue !== undefined ? currentValue : original[key]
+          // Without a post-write snapshot, retry attempted fields even if the draft matches the old row.
+          const baseline = attemptedEdits.current.has(key) ? currentValue : original[key]
           if (values[key] !== baseline) patch[key] = values[key]
         }
         include('text', current?.text.trim())
