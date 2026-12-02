@@ -574,7 +574,7 @@ it('preserves an acknowledged rename when refresh fails and the next edit change
   expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get('select')).toBe('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at')
 })
 
-it('saves a revert after a committed rename loses its response', async () => {
+it.each(['completed', 'pending', 'failed'] as const)('saves a revert after a committed rename loses its response (reconciliation %s)', async reconciliation => {
   let stored = { ...routine }
   const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
     if (init?.method === 'PATCH') {
@@ -592,8 +592,12 @@ it('saves a revert after a committed rename loses its response', async () => {
   expect(render().submit.children).toBe('Save routine')
 
   stored.timezone = 'Europe/London'
-  await hooks.load!()
-  expect(render().tree.some(node => node.props.children === 'Renamed routine')).toBe(true)
+  const held = deferred<ReadResult>()
+  if (reconciliation === 'pending') mockRead(held.promise)
+  if (reconciliation === 'failed') mockRead(Promise.resolve({ data: null, error: { message: 'Read failed' } }))
+  const reading = hooks.load!()
+  if (reconciliation !== 'pending') await reading
+  expect(render().tree.some(node => node.props.children === 'Renamed routine')).toBe(reconciliation === 'completed')
   render().change('routine-text', routine.text)
   await render().form.onSubmit({ preventDefault() {} })
 
@@ -603,6 +607,11 @@ it('saves a revert after a committed rename loses its response', async () => {
   ])
   expect(stored).toMatchObject({ text: routine.text, timezone: 'Europe/London' })
   expect(render().submit.children).toBe('Add routine')
+  if (reconciliation === 'pending') {
+    held.resolve({ data: [{ ...stored, text: 'Renamed routine' }], error: null })
+    await reading
+    expect(render().tree.some(node => node.props.children === routine.text)).toBe(true)
+  }
 })
 
 it('keeps a remote rename when saving only the time in an open editor', async () => {
