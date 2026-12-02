@@ -46,6 +46,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const reminderInputRef = useRef<HTMLInputElement>(null)
   const editStart = useRef<EditValues | null>(null)
+  const attemptedEdits = useRef(new Set<keyof EditValues>())
   const draftRevision = useRef(0)
   const createId = useRef<string | null>(null)
   const readGeneration = useRef(0)
@@ -138,6 +139,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
 
   function reset() {
     editStart.current = null
+    attemptedEdits.current.clear()
     createId.current = null
     setText('')
     setEditingId(null)
@@ -167,11 +169,18 @@ export function RoutineReminders({ userId }: { userId: string }) {
       const patch: Partial<EditValues> = {}
       if (editingId) {
         const original = editStart.current!
-        if (values.text !== original.text) patch.text = values.text
-        if (schedule.interval_days !== original.interval_days) patch.interval_days = schedule.interval_days
-        if (schedule.start_date !== original.start_date) patch.start_date = schedule.start_date
-        if (schedule.local_time !== original.local_time) patch.local_time = schedule.local_time
-        if (schedule.timezone !== original.timezone) patch.timezone = schedule.timezone
+        const current = routines.find(row => row.id === editingId)
+        // Previously attempted fields may have committed despite a lost response.
+        // Untouched fields still use the opening snapshot to preserve remote edits.
+        function include<K extends keyof EditValues>(key: K, currentValue: EditValues[K] | undefined) {
+          const baseline = attemptedEdits.current.has(key) && currentValue !== undefined ? currentValue : original[key]
+          if (values[key] !== baseline) patch[key] = values[key]
+        }
+        include('text', current?.text.trim())
+        include('interval_days', current?.interval_days)
+        include('start_date', current?.start_date)
+        include('local_time', current?.local_time.slice(0, 5))
+        include('timezone', current?.timezone)
         if (Object.keys(patch).length === 0) {
           reset()
           return
@@ -183,6 +192,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       let result
       try {
         if (editingId) {
+          for (const key of Object.keys(patch) as (keyof EditValues)[]) attemptedEdits.current.add(key)
           result = await supabase.from('routine_reminders').update(patch).eq('id', editingId).eq('user_id', userId).select(routineColumns).single()
         } else {
           createId.current ??= crypto.randomUUID()
@@ -199,7 +209,10 @@ export function RoutineReminders({ userId }: { userId: string }) {
       if (error) setMutationError(error.message)
       else {
         succeeded = true
-        if (editingId) editStart.current = values
+        if (editingId) {
+          editStart.current = values
+          attemptedEdits.current.clear()
+        }
         // Older create RPCs return only the ID; the list read supplies the row.
         if (isRoutineRow(data)) setRoutines(current => {
           if (editingId || current.some(row => row.id === data.id)) {
@@ -260,6 +273,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
 
   function edit(routine: Routine) {
     setMutationError('')
+    attemptedEdits.current.clear()
     editStart.current = {
       text: routine.text.trim(), interval_days: routine.interval_days, start_date: routine.start_date,
       local_time: routine.local_time.slice(0, 5), timezone: routine.timezone,
