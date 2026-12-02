@@ -18,10 +18,32 @@ struct NotepadMacApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("Notepad", systemImage: "note.text") {
+        MenuBarExtra {
             MacReminderView(model: model) { MacAppDelegate.coordinator?.showSettings() }
+        } label: {
+            MacMenuBarLabel(model: model)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// The menu bar icon with the number of reminders on the board beside it.
+struct MacMenuBarLabel: View {
+    @ObservedObject var model: MacReminderModel
+
+    var body: some View {
+        if let count = model.menuBarCount {
+            // Stand-in accessibility text for Edmund to rewrite.
+            HStack(spacing: 4) {
+                Image(systemName: "note.text")
+                Text("\(count)")
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Notepad, \(count) \(count == 1 ? "reminder" : "reminders")")
+        } else {
+            Image(systemName: "note.text")
+                .accessibilityLabel("Notepad")
+        }
     }
 }
 
@@ -39,6 +61,15 @@ final class MacAppCoordinator {
 
     func start() {
         quickAdd.installHotKey()
+        // Load the board at launch and keep it current, so the menu bar count is right
+        // before the popover is ever opened.
+        Task { await model.refresh() }
+        model.startLiveRefresh()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [model] _ in
+            Task { @MainActor in await model.refresh(performMaintenance: false) }
+        }
         if MacShortcutSetup.needsFirstRun(shortcut: KeyboardShortcuts.getShortcut(for: .quickAdd)) {
             settings.show(isFirstRun: true)
         }
