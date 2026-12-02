@@ -94,6 +94,19 @@ export async function revokeUserGrant(
   return 'not_found'
 }
 
+/** Count backing records, including grants hidden by durable revocation markers. */
+export async function countStoredUserGrants(kv: KVNamespace, userId: string): Promise<number> {
+  let cursor: string | undefined
+  let count = 0
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const result = await kv.list({ prefix: `grant:${userId}:`, limit: PAGE_SIZE, cursor })
+    count += result.keys.length
+    if (result.list_complete) return count
+    cursor = result.cursor
+  }
+  throw new Error('Grant record listing did not terminate')
+}
+
 /**
  * Revoke every grant the user holds. Each revocation is attempted even when a
  * sibling fails, then the index is re-read. `complete` is true only when
