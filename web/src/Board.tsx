@@ -22,6 +22,10 @@ import { supabase } from './supabase'
 import { RoutineReminders } from './RoutineReminders'
 import { ThemeToggle } from './ThemeToggle'
 
+function isReminderTextWithinLimit(value: string): boolean {
+  return Array.from(value).length <= 500
+}
+
 type Reminder = {
   id: string
   user_id: string
@@ -634,11 +638,12 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
                 className="pl-9"
                 value={text}
                 onChange={(event) => {
-                  if (event.target.value.trim() !== submittedDraft.current?.text) submittedDraft.current = null
-                  setText(event.target.value)
+                  const value = event.target.value
+                  if (!isReminderTextWithinLimit(value)) return
+                  if (value.trim() !== submittedDraft.current?.text) submittedDraft.current = null
+                  setText(value)
                 }}
                 placeholder={boardFull ? 'Board full — combine lines instead' : "What shouldn't you forget?"}
-                maxLength={500}
                 disabled={boardFull || adding || reordering}
                 aria-label="New reminder"
                 aria-describedby="board-hint board-capacity"
@@ -718,9 +723,10 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
                                 className="h-8"
                                 value={editText}
                                 disabled={pending}
-                                onChange={(event) => setEditText(event.target.value)}
+                                onChange={(event) => {
+                                  if (isReminderTextWithinLimit(event.target.value)) setEditText(event.target.value)
+                                }}
                                 onKeyDown={(event) => { if (event.key === 'Escape') setEditingId(null) }}
-                                maxLength={500}
                                 aria-label={`Edit reminder: ${reminder.text}`}
                                 autoFocus
                               />
