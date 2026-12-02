@@ -238,7 +238,7 @@ it('ignores overlapping mint and revoke submissions through the list refresh', a
   expect(db.rpc).toHaveBeenCalledTimes(2)
   expect(db.rpc).toHaveBeenLastCalledWith('revoke_agent_token', { p_id: key.id })
   revokeResponse.resolve({ error: { message: 'failed' } })
-  await Promise.resolve()
+  await vi.waitFor(() => expect(createButton().disabled).toBe(false))
 
   db.rpc.mockResolvedValueOnce({ data: 'placeholder', error: null })
   await next.mint()
@@ -358,9 +358,13 @@ it('surfaces a rejected revoke and allows retry', async () => {
   initial.resolve({ data: [key], error: null })
   await vi.waitFor(() => expect(names()).toEqual(['Cursor']))
 
+  const refresh = deferred<ListResult>()
+  lists.push(refresh)
+  refresh.resolve({ data: [key], error: null })
   db.rpc.mockRejectedValueOnce(new Error('revoke failed'))
   keyHandlers().revoke!()
-  await vi.waitFor(() => expect(alert()).toBe('revoke failed'))
+  await vi.waitFor(() => expect(render().find(node => node.props.children === 'Revoke')?.props.disabled).toBe(false))
+  expect(alert()).toBe('revoke failed')
   expect(render().find(node => node.props.children === 'Revoke')!.props.disabled).toBe(false)
   expect(names()).toEqual(['Cursor'])
 
@@ -493,4 +497,32 @@ it.each([true, false])('dismisses the copy panel only for the revoked minted key
   refresh.reject(new Error('refresh failed'))
   await vi.waitFor(() => expect(alert()).toBe('refresh failed'))
   expect(render().find(node => node.props['aria-label'] === 'New agent token')?.props.value).toBe(sameKey ? undefined : mintedValue)
+})
+
+
+it.each([false, true])('refreshes after a lost revoke response and removes the revoked key and copy panel (rejects: %s)', async rejects => {
+  mockFrom()
+  const mintedList = deferred<ListResult>()
+  lists.push(mintedList)
+  db.rpc.mockResolvedValueOnce({ data: `lmr_${key.id}_placeholder`, error: null })
+  const pending = keyHandlers().mint()
+  mintedList.resolve({ data: [key], error: null })
+  await pending
+  expect(names()).toEqual([key.name])
+  expect(render().some(node => node.props['aria-label'] === 'New agent token')).toBe(true)
+
+  const refresh = deferred<ListResult>()
+  lists.push(refresh)
+  if (rejects) db.rpc.mockRejectedValueOnce(new Error('revoke response lost'))
+  else db.rpc.mockResolvedValueOnce({ error: { message: 'revoke response lost' } })
+  render().find(node => node.props.children === 'Revoke')!.props.onClick!()
+  await vi.waitFor(() => expect(db.from).toHaveBeenCalledTimes(2))
+  refresh.resolve({ data: [], error: null })
+  await vi.waitFor(() => {
+    expect(names()).toEqual([])
+    expect(render().some(node => node.props['aria-label'] === 'New agent token')).toBe(false)
+    expect(render().some(node => node.props.role === 'status')).toBe(false)
+  })
+  expect(db.rpc.mock.calls.filter(([method]) => method === 'revoke_agent_token')).toEqual([['revoke_agent_token', { p_id: key.id }]])
+  expect(alert()).toBe('revoke response lost')
 })
