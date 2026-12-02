@@ -531,7 +531,12 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     let manualAppleRevocation: boolean
     try {
       const { data: current, error: sessionError } = await supabase.auth.getSession()
-      if (sessionError || current.session?.user.id !== expectedUserId) {
+      if (sessionError) {
+        setDeletionError('Could not verify your signed-in account. Please try again.')
+        setDeletingAccount(false)
+        return
+      }
+      if (current.session?.user.id !== expectedUserId) {
         setError('Your signed-in account changed. Please reopen account deletion and try again.')
         setConfirmDelete(null)
         setDeletingAccount(false)
@@ -545,7 +550,12 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       })
       if (invokeError || data?.ok !== true) {
         const { data: latest, error: latestSessionError } = await supabase.auth.getSession()
-        if (latestSessionError || latest.session?.user.id !== expectedUserId) {
+        if (latestSessionError) {
+          setDeletionError('Could not verify your signed-in account. Please try again.')
+          setDeletingAccount(false)
+          return
+        }
+        if (latest.session?.user.id !== expectedUserId) {
           setConfirmDelete(null)
           setDeletingAccount(false)
           return
