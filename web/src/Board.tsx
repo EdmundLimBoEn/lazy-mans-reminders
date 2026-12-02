@@ -219,8 +219,9 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
             deferredRefreshRef.current = recovery.refresh
             return
           }
-          window.clearTimeout(reloadTimer)
+          if (reloadTimer !== undefined) return
           reloadTimer = window.setTimeout(() => {
+            reloadTimer = undefined
             recovery.refresh()
           }, 100)
         },
