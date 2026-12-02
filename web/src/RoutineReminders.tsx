@@ -266,6 +266,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   }
 
   function edit(routine: Routine) {
+    setMutationError('')
     editStart.current = {
       text: routine.text.trim(), interval_days: routine.interval_days, start_date: routine.start_date,
       local_time: routine.local_time.slice(0, 5), timezone: routine.timezone,
@@ -317,7 +318,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       </div>
       <p className="text-xs text-muted-foreground">The timezone stays fixed when you travel. Delivery can take up to a minute, plus network delays.</p>
       <div className="flex gap-2"><Button type="submit" disabled={busy || loading}>{busy ? 'Saving…' : editingId ? 'Save routine' : 'Add routine'}</Button>
-        {editingId && <Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel edit</Button>}</div>
+        {editingId && <Button type="button" variant="outline" onClick={() => { setMutationError(''); reset() }} disabled={busy}>Cancel edit</Button>}</div>
     </form>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {readError && <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => void load()}>Retry</Button>}
