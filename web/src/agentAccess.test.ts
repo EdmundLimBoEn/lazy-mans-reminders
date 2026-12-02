@@ -199,7 +199,7 @@ it('preserves the next key name and blocks mint until the previous key is acknow
   expect(render().find(node => node.props['aria-label'] === 'New agent token')!.props.value).toBe('second-placeholder')
 })
 
-it('ignores overlapping mint and revoke submissions through the list refresh', async () => {
+it('serializes mutation RPCs and blocks mint through the list refresh', async () => {
   mockFrom()
   const initial = deferred<ListResult>()
   lists.push(initial)
@@ -222,7 +222,6 @@ it('ignores overlapping mint and revoke submissions through the list refresh', a
   response.resolve({ data: 'placeholder', error: null })
   await Promise.resolve()
   await mint()
-  revoke!()
   expect(db.rpc).toHaveBeenCalledTimes(1)
   refresh.resolve({ data: [key], error: null })
   await pending
@@ -342,7 +341,7 @@ it('shows the selected key revoking without labeling the create action as pendin
   await vi.waitFor(() => expect(names()).toEqual(['Cursor']))
   expect(createButton().disabled).toBe(true)
   expect(render().some(node => node.props.children === 'Creating…')).toBe(false)
-  expect(nodes(rows()[0]).find(node => node.props.children === 'Revoke')!.props.disabled).toBe(true)
+  expect(nodes(rows()[0]).find(node => node.props.children === 'Revoke')!.props.disabled).toBe(false)
 
   refresh.resolve({ data: [key], error: null })
   await vi.waitFor(() => expect(createButton().disabled).toBe(false))
@@ -551,5 +550,50 @@ it.each([false, true])('reconciles the copy panel after retrying a failed revoke
   await vi.waitFor(() => expect(retryButton()).toBeUndefined())
   expect(names()).toEqual(stillActive ? [key.name] : [])
   expect(render().some(node => node.props['aria-label'] === 'New agent token')).toBe(stillActive)
+  expect(db.rpc).toHaveBeenCalledTimes(2)
+})
+
+it.each(['mint', 'revoke'] as const)('allows another revoke during a successful %s refresh without accepting stale results', async action => {
+  mockFrom()
+  const otherKey = { ...key, id: 'k2', name: 'Codex' }
+  const initial = deferred<ListResult>()
+  lists.push(initial)
+  render()
+  hooks.effect!()
+  initial.resolve({ data: [key, otherKey], error: null })
+  await vi.waitFor(() => expect(names()).toEqual(['Cursor', 'Codex']))
+
+  const stale = deferred<ListResult>()
+  const latest = deferred<ListResult>()
+  lists.push(stale, latest)
+  if (action === 'mint') {
+    db.rpc.mockResolvedValueOnce({ data: 'lmr_k3_placeholder', error: null })
+    void keyHandlers().mint()
+  } else {
+    db.rpc.mockResolvedValueOnce({ error: null })
+    keyHandlers().revoke!()
+  }
+  await vi.waitFor(() => expect(db.from).toHaveBeenCalledTimes(2))
+
+  const revoke = render().filter(node => node.props.children === 'Revoke').at(-1)!
+  expect(revoke.props.disabled).toBe(false)
+  expect(createButton().disabled).toBe(true)
+  const response = deferred<{ error: null }>()
+  db.rpc.mockReturnValueOnce(response.promise)
+  revoke.props.onClick!()
+  expect(db.rpc).toHaveBeenLastCalledWith('revoke_agent_token', { p_id: otherKey.id })
+  expect(render().some(node => node.props.children === 'Revoking…')).toBe(true)
+
+  stale.resolve({ data: [key, otherKey], error: null })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(render().find(node => node.props.children === 'Revoking…')?.props.disabled).toBe(true)
+  expect(names()).toEqual(action === 'mint' ? ['Cursor', 'Codex'] : ['Codex'])
+  revoke.props.onClick!()
+  expect(db.rpc).toHaveBeenCalledTimes(2)
+
+  response.resolve({ error: null })
+  await vi.waitFor(() => expect(db.from).toHaveBeenCalledTimes(3))
+  latest.resolve({ data: action === 'mint' ? [key] : [], error: null })
+  await vi.waitFor(() => expect(names()).toEqual(action === 'mint' ? ['Cursor'] : []))
   expect(db.rpc).toHaveBeenCalledTimes(2)
 })

@@ -865,12 +865,13 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
   const [tokens, setTokens] = useState<AgentTokenClient[]>([])
   const [name, setName] = useState('')
   const [minted, setMinted] = useState<{ id: string; value: string } | null>(null)
-  const [pending, setPending] = useState<{ action: 'mint' } | { action: 'revoke'; id: string } | { action: 'list' } | null>(null)
+  type Operation = { action: 'mint' } | { action: 'revoke'; id: string } | { action: 'list' } | { action: 'refresh' }
+  const [pending, setPending] = useState<Operation | null>(null)
   const busy = pending !== null
   const [error, setError] = useState('')
   const [listError, setListError] = useState('')
   const loadSequence = useRef(0)
-  const operationInFlight = useRef(false)
+  const operationInFlight = useRef<Operation | null>(null)
 
   const pendingRevocations = useRef(new Set<string>())
 
@@ -901,15 +902,34 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
 
   useEffect(() => { void load() }, [load])
 
+  function beginOperation(operation: Operation) {
+    operationInFlight.current = operation
+    setPending(operation)
+    return operation
+  }
+
+  function finishOperation(operation: Operation) {
+    if (operationInFlight.current !== operation) return
+    operationInFlight.current = null
+    setPending(null)
+  }
+
+  async function refreshAfterSuccess(revokedId?: string) {
+    const operation = beginOperation({ action: 'refresh' })
+    try {
+      await load(revokedId)
+    } finally {
+      finishOperation(operation)
+    }
+  }
+
   async function retryList() {
     if (operationInFlight.current) return
-    operationInFlight.current = true
-    setPending({ action: 'list' })
+    const operation = beginOperation({ action: 'list' })
     try {
       await load()
     } finally {
-      operationInFlight.current = false
-      setPending(null)
+      finishOperation(operation)
     }
   }
 
@@ -918,9 +938,8 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
     const submittedName = name
     const trimmed = submittedName.trim()
     if (!trimmed || minted !== null || listError || operationInFlight.current) return
-    operationInFlight.current = true
+    const operation = beginOperation({ action: 'mint' })
     ++loadSequence.current
-    setPending({ action: 'mint' })
     setError('')
     try {
       const { data, error: rpcError } = await supabase.rpc('mint_agent_token', { p_name: trimmed })
@@ -931,21 +950,19 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       }
       setName(current => current === submittedName ? '' : current)
       setMinted({ id: data.split('_')[1], value: data })
-      await load()
+      await refreshAfterSuccess()
     } catch (error) {
       setError(agentKeyErrorMessage(error))
       await load()
     } finally {
-      operationInFlight.current = false
-      setPending(null)
+      finishOperation(operation)
     }
   }
 
   async function revoke(id: string) {
-    if (operationInFlight.current) return
-    operationInFlight.current = true
+    if (operationInFlight.current && operationInFlight.current.action !== 'refresh') return
+    const operation = beginOperation({ action: 'revoke', id })
     ++loadSequence.current
-    setPending({ action: 'revoke', id })
     setError('')
     try {
       const { error: rpcError } = await supabase.rpc('revoke_agent_token', { p_id: id })
@@ -953,14 +970,15 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       else {
         setTokens(current => current.filter(token => token.id !== id))
         setMinted(current => current?.id === id ? null : current)
+        await refreshAfterSuccess(id)
+        return
       }
       await load(id)
     } catch (error) {
       setError(agentKeyErrorMessage(error))
       await load(id)
     } finally {
-      operationInFlight.current = false
-      setPending(null)
+      finishOperation(operation)
     }
   }
 
@@ -1033,7 +1051,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
                     <span className="text-xs">Created {new Date(token.created_at).toLocaleString()}</span>
                     {token.last_used_at && <span className="text-xs">Last used {new Date(token.last_used_at).toLocaleString()}</span>}
                   </div>
-                  <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" type="button" disabled={busy} onClick={() => void revoke(token.id)}>
+                  <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" type="button" disabled={busy && pending?.action !== 'refresh'} onClick={() => void revoke(token.id)}>
                     {pending?.action === 'revoke' && pending.id === token.id ? 'Revoking…' : 'Revoke'}
                   </Button>
                 </li>
