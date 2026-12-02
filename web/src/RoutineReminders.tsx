@@ -118,9 +118,13 @@ export function RoutineReminders({ userId }: { userId: string }) {
     scheduleRefresh.current = schedule
     window.addEventListener('online', refresh)
     void refresh()
-    const channel = supabase.channel(`routines:${userId}`).on('postgres_changes',
-      { event: '*', schema: 'public', table: 'routine_reminders', filter: `user_id=eq.${userId}` },
-      schedule).subscribe(status => {
+    const ownerChanges = { schema: 'public', table: 'routine_reminders', filter: `user_id=eq.${userId}` }
+    const channel = supabase.channel(`routines:${userId}`)
+      .on('postgres_changes', { ...ownerChanges, event: 'INSERT' }, schedule)
+      .on('postgres_changes', { ...ownerChanges, event: 'UPDATE' }, schedule)
+      // DELETE can contain only the primary key. Always reconcile via the owner-scoped read.
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'routine_reminders' }, schedule)
+      .subscribe(status => {
         if (status === 'SUBSCRIBED') void refresh()
       })
     return () => {

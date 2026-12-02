@@ -12,7 +12,7 @@ const routine = {
 vi.mock('./supabase', () => ({
   supabase: {
     from: () => ({ select: () => ({ eq: () => ({ order: async () => ({ data: [routine], error: null }) }) }) }),
-    channel: () => ({ on: () => ({ subscribe: () => ({}) }) }),
+    channel: () => ({ on: vi.fn().mockReturnThis(), subscribe: () => ({}) }),
     removeChannel: vi.fn(),
   },
 }))
