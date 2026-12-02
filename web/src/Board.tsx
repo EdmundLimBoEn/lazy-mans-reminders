@@ -165,29 +165,35 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     }
 
     try {
-      const { data, error: fetchError } = await supabase
-        .from('reminders')
-        .select('id, user_id, text, sort_order, is_done, created_at')
-        .eq('user_id', session.user.id)
-        .order('is_done')
-        .order('sort_order')
-        .order('created_at')
-      if (sequence !== loadSequence.current) return
-      if (fetchError) setReadError(fetchError.message)
-      else {
-        setReadError('')
-        const refreshed = data ?? []
-        appliedRead.current = sequence
-        setReminders(refreshed)
-        setHasLoadedReminders(true)
-        if (submittedDraft.current && refreshed.some(item => item.id === submittedDraft.current?.id)) {
-          const draftId = submittedDraft.current.id
-          submittedDraft.current = null
-          setText('')
-          setActionError(current => current?.draftId === draftId ? null : current)
-        }
-        setEditingId(current => refreshed.some(item => item.id === current) ? current : null)
+      const refreshed: Reminder[] = []
+      let lastId: string | undefined
+      while (true) {
+        let query = supabase
+          .from('reminders')
+          .select('id, user_id, text, sort_order, is_done, created_at')
+          .eq('user_id', session.user.id)
+          .order('id')
+          .limit(1000)
+        if (lastId !== undefined) query = query.gt('id', lastId)
+        const { data, error: fetchError } = await query
+        if (sequence !== loadSequence.current) return
+        if (fetchError) throw fetchError
+        // The API may return fewer rows than requested; only an empty page ends the read.
+        if (!data?.length) break
+        refreshed.push(...data)
+        lastId = data[data.length - 1].id
       }
+      setReadError('')
+      appliedRead.current = sequence
+      setReminders(refreshed)
+      setHasLoadedReminders(true)
+      if (submittedDraft.current && refreshed.some(item => item.id === submittedDraft.current?.id)) {
+        const draftId = submittedDraft.current.id
+        submittedDraft.current = null
+        setText('')
+        setActionError(current => current?.draftId === draftId ? null : current)
+      }
+      setEditingId(current => refreshed.some(item => item.id === current) ? current : null)
     } catch (error) {
       if (sequence === loadSequence.current) setReadError(agentKeyErrorMessage(error))
     } finally {
