@@ -27,6 +27,11 @@ on:
         required: false
         default: ""
         type: string
+      notarize:
+        description: "Notarize and staple (turn off for a signed, un-notarized test build)"
+        required: false
+        default: true
+        type: boolean
       publish:
         description: "Also publish the GitHub Release mac-v<version> (fails if it already exists)"
         required: false
@@ -102,15 +107,16 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Require signing and notarization secrets
+        env:
+          INPUT_NOTARIZE: ${{ inputs.notarize }}
         run: |
           set -euo pipefail
           missing=0
-          for name in \
-            DEVELOPER_ID_CERTIFICATE_P12_BASE64 \
-            DEVELOPER_ID_CERTIFICATE_PASSWORD \
-            ASC_KEY_ID \
-            ASC_ISSUER_ID \
-            ASC_PRIVATE_KEY_B64
+          names=(DEVELOPER_ID_CERTIFICATE_P12_BASE64 DEVELOPER_ID_CERTIFICATE_PASSWORD)
+          if [ "${INPUT_NOTARIZE:-true}" != "false" ]; then
+            names+=(ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY_B64)
+          fi
+          for name in "${names[@]}"
           do
             if [ -z "${!name:-}" ]; then
               echo "::error::Missing required secret ${name}. See docs/macos-dmg.md. Refusing to ship an unsigned DMG."
@@ -130,6 +136,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_NOTARIZE: ${{ inputs.notarize }}
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
@@ -154,6 +161,13 @@ jobs:
             echo "VERSION=${version}"
             echo "BUILD_NUMBER=${GITHUB_RUN_NUMBER}"
             echo "PUBLISH=${publish}"
+            if [ "${GITHUB_REF_TYPE}" != "tag" ] && [ "${INPUT_NOTARIZE:-true}" = "false" ]; then
+              echo "NOTARIZE=0"
+              echo "ARTIFACT_SUFFIX=-unnotarized"
+            else
+              echo "NOTARIZE=1"
+              echo "ARTIFACT_SUFFIX="
+            fi
           } >> "${GITHUB_ENV}"
 
       - name: Import Developer ID certificate into a temporary keychain
@@ -188,6 +202,7 @@ jobs:
           } >> "${GITHUB_ENV}"
 
       - name: Write App Store Connect API key
+        if: env.NOTARIZE == '1'
         run: |
           set -euo pipefail
           key_dir="${RUNNER_TEMP}/private_keys"
@@ -199,31 +214,34 @@ jobs:
 
       - name: Build, sign, notarize and staple
         env:
-          NOTARIZE: "1"
           OUT_DIR: ${{ runner.temp }}/dist
         run: ./scripts/mac-release.sh
 
       - name: Verify the shipped DMG from a clean mount
         run: |
           set -euo pipefail
-          xcrun stapler validate "${DMG_PATH}"
-          spctl --assess --type open --context context:primary-signature -vv "${DMG_PATH}"
           mount_dir="$(mktemp -d)"
           hdiutil attach -nobrowse -readonly -mountpoint "${mount_dir}" "${DMG_PATH}"
           app="${mount_dir}/Notepad.app"
           codesign --verify --strict --deep --verbose=2 "${app}"
-          xcrun stapler validate "${app}"
-          spctl --assess --type execute -vv "${app}"
+          if [ "${NOTARIZE}" = "1" ]; then
+            xcrun stapler validate "${DMG_PATH}"
+            spctl --assess --type open --context context:primary-signature -vv "${DMG_PATH}"
+            xcrun stapler validate "${app}"
+            spctl --assess --type execute -vv "${app}"
+          else
+            echo "::notice::Not notarized: macOS will ask to confirm the first launch."
+          fi
           hdiutil detach "${mount_dir}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: notepad-mac-${{ env.VERSION }}
+          name: notepad-mac-${{ env.VERSION }}${{ env.ARTIFACT_SUFFIX }}
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: env.PUBLISH == 'true'
+        if: env.PUBLISH == 'true' && env.NOTARIZE == '1'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: mac-v${{ env.VERSION }}
