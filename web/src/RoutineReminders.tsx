@@ -221,7 +221,10 @@ export function RoutineReminders({ userId }: { userId: string }) {
           return [...current, data]
         })
         if (draftRevision.current === submittedRevision) reset()
-        await load('Could not save routine')
+        if (!editingId && !isRoutineRow(data)) {
+          await load('Could not save routine')
+          return
+        }
       }
     } catch (error) {
       setMutationError(error instanceof Error ? error.message : 'Could not save routine')
@@ -229,6 +232,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       if (attemptedWrite && !succeeded) scheduleRefresh.current?.()
       setBusy(false)
     }
+    if (succeeded) await load('Could not save routine')
   }
 
   async function change(routine: Routine, remove: boolean) {
@@ -261,7 +265,6 @@ export function RoutineReminders({ userId }: { userId: string }) {
           if (draftRevision.current === submittedRevision) reset()
           else setEditingId(null)
         }
-        await load('Could not update routine')
       }
     } catch (error) {
       setMutationError(error instanceof Error ? error.message : 'Could not update routine')
@@ -269,6 +272,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       if (!succeeded) scheduleRefresh.current?.()
       setBusy(false)
     }
+    if (succeeded) await load('Could not update routine')
   }
 
   function edit(routine: Routine) {
