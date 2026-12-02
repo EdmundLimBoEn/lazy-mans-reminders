@@ -229,7 +229,12 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'lock_screen_prefs', filter: `user_id=eq.${session.user.id}` },
-        ({ new: prefs }) => {
+        ({ eventType, new: prefs }) => {
+          if (eventType === 'DELETE') {
+            ++preferences.revision
+            recovery.refresh()
+            return
+          }
           if (!('user_id' in prefs) || !('max_lines' in prefs)) return
           if (prefs.user_id !== session.user.id || typeof prefs.max_lines !== 'number' || prefs.max_lines < 1) return
           ++preferences.revision

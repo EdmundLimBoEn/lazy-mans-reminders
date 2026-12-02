@@ -475,7 +475,7 @@ it('retains a failed edit draft and releases the guard for retry', async () => {
 })
 
 function subscribeToCapacity() {
-  const subscriptions: { filter: { table: string; filter: string }; callback: (payload: { new: Record<string, unknown> }) => void }[] = []
+  const subscriptions: { filter: { table: string; filter: string }; callback: (payload: { eventType?: string; new: Record<string, unknown> }) => void }[] = []
   let status: ((value: string) => void) | undefined
   const channel = {
     on: (_event: string, filter: typeof subscriptions[number]['filter'], callback: typeof subscriptions[number]['callback']) => {
@@ -490,6 +490,7 @@ function subscribeToCapacity() {
   const prefs = subscriptions.find(item => item.filter.table === 'lock_screen_prefs')
   expect(prefs?.filter.filter).toBe('user_id=eq.user')
   return { emit: (max_lines: number, user_id = 'user') => prefs!.callback({ new: { user_id, max_lines } }),
+    emitDelete: () => prefs!.callback({ eventType: 'DELETE', new: {} }),
     recover: () => status?.('SUBSCRIBED'),
     cleanup: () => cleanups.forEach(cleanup => cleanup?.()), channel }
 }
@@ -512,6 +513,26 @@ it('updates input and Add capacity after phone preference inserts/updates withou
   expect(db.from).toHaveBeenCalledTimes(readsBefore)
   subscription.cleanup()
   expect(db.removeChannel).toHaveBeenCalledWith(subscription.channel)
+})
+
+it('restores default capacity when the phone preference is deleted', async () => {
+  const previous = deferred<PrefsResult>()
+  prefsReads.push(previous)
+  const subscription = subscribeToCapacity()
+  try {
+    previous.resolve({ data: { max_lines: 1 }, error: null })
+    await vi.waitFor(() => expect(control('New reminder').disabled).toBe(true))
+    const missing = deferred<PrefsResult>()
+    prefsReads.push(missing)
+    subscription.emitDelete()
+    missing.resolve({ data: null, error: null })
+    await vi.waitFor(() => {
+      expect(control('New reminder').disabled).toBe(false)
+      expect(render().some(node => Array.isArray(node.props.children) && node.props.children.join('') === '1/6 thing on your mind')).toBe(true)
+    })
+  } finally {
+    subscription.cleanup()
+  }
 })
 
 it.each([false, true])('clears only the preference alert on a same-user update (action error: %s)', async actionError => {
