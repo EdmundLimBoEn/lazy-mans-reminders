@@ -847,13 +847,14 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
   const [tokens, setTokens] = useState<AgentTokenClient[]>([])
   const [name, setName] = useState('')
   const [minted, setMinted] = useState<{ id: string; value: string } | null>(null)
-  const [pending, setPending] = useState<{ action: 'mint' } | { action: 'revoke'; id: string } | null>(null)
+  const [pending, setPending] = useState<{ action: 'mint' } | { action: 'revoke'; id: string } | { action: 'list' } | null>(null)
   const busy = pending !== null
   const [error, setError] = useState('')
+  const [listError, setListError] = useState('')
   const loadSequence = useRef(0)
   const operationInFlight = useRef(false)
 
-  const load = useCallback(async (preserveError = false) => {
+  const load = useCallback(async () => {
     const sequence = ++loadSequence.current
     try {
       const { data, error: fetchError } = await supabase
@@ -864,20 +865,35 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
         .order('created_at', { ascending: false })
       if (sequence !== loadSequence.current) return
       if (fetchError) {
-        if (!preserveError) setError(fetchError.message)
-      } else setTokens(data ?? [])
+        setListError(fetchError.message)
+      } else {
+        setTokens(data ?? [])
+        setListError('')
+      }
     } catch (error) {
-      if (sequence === loadSequence.current && !preserveError) setError(agentKeyErrorMessage(error))
+      if (sequence === loadSequence.current) setListError(agentKeyErrorMessage(error))
     }
   }, [userId])
 
   useEffect(() => { void load() }, [load])
 
+  async function retryList() {
+    if (operationInFlight.current) return
+    operationInFlight.current = true
+    setPending({ action: 'list' })
+    try {
+      await load()
+    } finally {
+      operationInFlight.current = false
+      setPending(null)
+    }
+  }
+
   async function mint(event: FormEvent) {
     event.preventDefault()
     const submittedName = name
     const trimmed = submittedName.trim()
-    if (!trimmed || minted !== null || operationInFlight.current) return
+    if (!trimmed || minted !== null || listError || operationInFlight.current) return
     operationInFlight.current = true
     ++loadSequence.current
     setPending({ action: 'mint' })
@@ -886,7 +902,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       const { data, error: rpcError } = await supabase.rpc('mint_agent_token', { p_name: trimmed })
       if (rpcError || typeof data !== 'string') {
         setError(rpcError?.message ?? 'Could not create key')
-        await load(true)
+        await load()
         return
       }
       setName(current => current === submittedName ? '' : current)
@@ -894,7 +910,7 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
       await load()
     } catch (error) {
       setError(agentKeyErrorMessage(error))
-      await load(true)
+      await load()
     } finally {
       operationInFlight.current = false
       setPending(null)
@@ -960,11 +976,19 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
               maxLength={64}
               autoComplete="off"
             />
-            <Button type="submit" disabled={busy || minted !== null || !name.trim()}>
+            <Button type="submit" disabled={busy || minted !== null || !!listError || !name.trim()}>
               {pending?.action === 'mint' ? 'Creating…' : 'Create key'}
             </Button>
           </form>
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+          {listError && (
+            <div className="space-y-2">
+              <p className="text-sm text-destructive" role="alert">{listError}</p>
+              <Button variant="outline" size="sm" type="button" disabled={busy} onClick={() => void retryList()}>
+                {pending?.action === 'list' ? 'Retrying…' : 'Retry key list'}
+              </Button>
+            </div>
+          )}
           {minted && (
             <Alert role="status" className="minted-key">
               <KeyRound aria-hidden="true" />
