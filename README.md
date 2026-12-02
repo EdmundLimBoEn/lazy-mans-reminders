@@ -79,7 +79,7 @@ For a disposable local database, `supabase start` starts the stack and `supabase
 
 ### Authentication configuration
 
-[`supabase/config.toml`](supabase/config.toml) still sets `site_url = "https://np.sillyapps.co"`. Current clients and legal links use `https://app.notepads.dev`. Repository config does not establish the live dashboard Site URL.
+[`supabase/config.toml`](supabase/config.toml) sets `site_url = "https://app.notepads.dev"` and the sign-in email templates in [`supabase/templates`](supabase/templates). Repository config does not establish the live dashboard values; apply them with `python3 scripts/auth_email_templates.py push` (dry run by default).
 
 The repository redirect allowlist is:
 

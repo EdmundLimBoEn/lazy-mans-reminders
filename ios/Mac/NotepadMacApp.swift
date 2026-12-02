@@ -28,10 +28,12 @@ struct NotepadMacApp: App {
 /// Owns the global shortcut, the quick-add panel and the settings window.
 @MainActor
 final class MacAppCoordinator {
+    private let model: MacReminderModel
     private let quickAdd: MacQuickAddController
     private let settings = MacSettingsWindowController()
 
     init(model: MacReminderModel) {
+        self.model = model
         quickAdd = MacQuickAddController(model: model)
     }
 
@@ -45,11 +47,19 @@ final class MacAppCoordinator {
     func showSettings() {
         settings.show(isFirstRun: false)
     }
+
+    func handle(urls: [URL]) {
+        for url in urls { Task { await model.handle(url: url) } }
+    }
 }
 
 @MainActor
 final class MacAppDelegate: NSObject, NSApplicationDelegate {
     static var coordinator: MacAppCoordinator?
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Self.coordinator?.handle(urls: urls)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
 #if DEBUG

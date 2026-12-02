@@ -3,6 +3,20 @@ import XCTest
 @testable import NotepadMac
 
 final class MacReminderModelTests: XCTestCase {
+    func testEmailLinkLandsOnTheNotepadHandoffPage() {
+        XCTAssertEqual(MacWebAuthentication.emailLinkURL.absoluteString, "https://app.notepads.dev/auth/ios")
+        XCTAssertEqual(MacWebAuthentication.redirectURL.absoluteString, "lazymansreminders://auth/callback")
+    }
+
+    @MainActor
+    func testIgnoresCallbackUrlsWithoutAnAuthClient() async {
+        let model = MacReminderModel(backend: TestBoard())
+        await model.handle(url: URL(string: "lazymansreminders://auth/callback?code=abc")!)
+        await model.handle(url: URL(string: "lazymansreminders://auth/callback?error=expired")!)
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertNil(model.errorMessage)
+    }
+
     @MainActor
     func testFullBoardBlocksAddWithSharedMessage() async {
         let backend = TestBoard(count: 16)

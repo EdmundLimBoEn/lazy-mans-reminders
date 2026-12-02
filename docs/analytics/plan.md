@@ -18,7 +18,7 @@ Reviewed `README.md`, `HUMANS.md`, `MAC_HANDOFF.md`, the migrations through `202
 | Source | No explicit web/iOS marker in the reviewed clients. Web uses `web/src/supabase.ts`; reminder operations on iOS use direct `URLRequest`s in `ios/Shared/ReminderStore.swift`, not just the auth Supabase client. |
 | Privacy | Manifest lists seven linked, nontracking types for App Functionality, including User ID, Device ID and Other Diagnostic Data; no Product Interaction or Analytics purpose. Policy describes operational logs and 3-day completed cleanup, and says no third-party product analytics or optional analytics cookies. |
 
-Current clients and legal pages use `https://app.notepads.dev`; the legacy web hosts remain available. Repository Supabase config still sets `site_url` to `https://np.sillyapps.co` and allowlists the canonical host and legacy callbacks; this does not verify the live dashboard setting.
+Current clients and legal pages use `https://app.notepads.dev`; the legacy web hosts remain available. Repository Supabase config sets `site_url` to `https://app.notepads.dev` and allowlists the canonical host and legacy callbacks; this does not verify the live dashboard setting.
 
 ## Options and goal coverage
 
