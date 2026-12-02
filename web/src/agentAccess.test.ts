@@ -150,7 +150,8 @@ it('preserves the mint error when the recovery list read fails', async () => {
 
   expect(db.from).toHaveBeenCalledTimes(2)
   expect(alert()).toBe('mint failed')
-  expect(createButton().disabled).toBe(false)
+  expect(render().some(node => node.props.children === 'refresh failed')).toBe(true)
+  expect(createButton().disabled).toBe(true)
   expect(db.rpc).toHaveBeenCalledTimes(1)
 })
 
@@ -244,14 +245,17 @@ it('ignores overlapping mint and revoke submissions through the list refresh', a
   expect(db.rpc).toHaveBeenCalledTimes(3)
 })
 
-it('shows a committed key when the mint response is lost after the initial list finishes', async () => {
+it('recovers a committed key through list retry when the mint response and recovery read are lost', async () => {
   const committed: ListResult['data'] = []
   db.from.mockImplementation(() => {
     const query = {
       select: () => query,
       eq: () => query,
       is: () => query,
-      order: async () => ({ data: [...committed], error: null }),
+      order: async () => {
+        if (db.from.mock.calls.length === 2) throw new Error('refresh failed')
+        return { data: [...committed], error: null }
+      },
     }
     return query
   })
@@ -267,14 +271,24 @@ it('shows a committed key when the mint response is lost after the initial list 
   })
   await keyHandlers().mint()
 
-  expect(names()).toEqual([key.name])
+  expect(names()).toEqual([])
+  expect(alert()).toBe('mint response lost')
+  expect(render().some(node => node.props.children === 'refresh failed')).toBe(true)
+  expect(createButton().disabled).toBe(true)
+  await keyHandlers().mint()
+  const retry = render().find(node => node.props.children === 'Retry key list')!
+  expect(retry.props.disabled).toBe(false)
+  retry.props.onClick!()
+  await vi.waitFor(() => expect(names()).toEqual([key.name]))
+  expect(render().some(node => node.props.children === 'Retry key list')).toBe(false)
+  expect(render().some(node => node.props.children === 'refresh failed')).toBe(false)
   const revoke = render().find(node => node.props.children === 'Revoke')
   expect(revoke?.props.onClick).toBeDefined()
   expect(revoke?.props.disabled).toBe(false)
   expect(alert()).toBe('mint response lost')
   expect(render().find(node => node.props.id === 'agent-key-name')?.props.value).toBe(key.name)
   expect(render().find(node => node.props['aria-label'] === 'New agent token')).toBeUndefined()
-  expect(db.from).toHaveBeenCalledTimes(2)
+  expect(db.from).toHaveBeenCalledTimes(3)
   expect(db.rpc).toHaveBeenCalledExactlyOnceWith('mint_agent_token', { p_name: key.name })
 })
 
