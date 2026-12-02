@@ -1,32 +1,70 @@
+import AppKit
+import KeyboardShortcuts
 import SwiftUI
 #if DEBUG
-import AppKit
 import Darwin
 #endif
 
 @main
 @MainActor
 struct NotepadMacApp: App {
-    @StateObject private var model = MacReminderModel()
-#if DEBUG
-    @NSApplicationDelegateAdaptor(MacSnapshotDelegate.self) private var snapshotDelegate
-#endif
+    @StateObject private var model: MacReminderModel
+    @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
+
+    init() {
+        let model = MacReminderModel()
+        _model = StateObject(wrappedValue: model)
+        MacAppDelegate.coordinator = MacAppCoordinator(model: model)
+    }
 
     var body: some Scene {
         MenuBarExtra("Notepad", systemImage: "note.text") {
-            MacReminderView(model: model)
+            MacReminderView(model: model) { MacAppDelegate.coordinator?.showSettings() }
         }
         .menuBarExtraStyle(.window)
     }
 }
 
-#if DEBUG
+/// Owns the global shortcut, the quick-add panel and the settings window.
 @MainActor
-private final class MacSnapshotDelegate: NSObject, NSApplicationDelegate {
+final class MacAppCoordinator {
+    private let quickAdd: MacQuickAddController
+    private let settings = MacSettingsWindowController()
+
+    init(model: MacReminderModel) {
+        quickAdd = MacQuickAddController(model: model)
+    }
+
+    func start() {
+        quickAdd.installHotKey()
+        if MacShortcutSetup.needsFirstRun(shortcut: KeyboardShortcuts.getShortcut(for: .quickAdd)) {
+            settings.show(isFirstRun: true)
+        }
+    }
+
+    func showSettings() {
+        settings.show(isFirstRun: false)
+    }
+}
+
+@MainActor
+final class MacAppDelegate: NSObject, NSApplicationDelegate {
+    static var coordinator: MacAppCoordinator?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
-        guard arguments.contains("-demo"),
-              let index = arguments.firstIndex(of: "-snapshot") else { return }
+        if arguments.contains("-demo") {
+            runSnapshots(arguments)
+            return
+        }
+#endif
+        Self.coordinator?.start()
+    }
+
+#if DEBUG
+    private func runSnapshots(_ arguments: [String]) {
+        guard let index = arguments.firstIndex(of: "-snapshot") else { return }
         guard arguments.indices.contains(index + 1),
               arguments[index + 1].hasPrefix("/"),
               arguments[index + 1].lowercased().hasSuffix(".png") else {
@@ -42,6 +80,9 @@ private final class MacSnapshotDelegate: NSObject, NSApplicationDelegate {
                 try await renderSnapshot(.board, scheme: .dark, destination: URL(fileURLWithPath: stem + "-dark.png"))
                 try await renderSnapshot(.signedOut, scheme: .light, destination: URL(fileURLWithPath: stem + "-signed-out.png"))
                 try await renderSnapshot(.full, scheme: .light, destination: URL(fileURLWithPath: stem + "-full.png"))
+                try await renderQuickAdd(scheme: .light, destination: URL(fileURLWithPath: stem + "-quick-add.png"))
+                try await renderQuickAdd(scheme: .dark, destination: URL(fileURLWithPath: stem + "-quick-add-dark.png"))
+                try await renderShortcutSetup(destination: URL(fileURLWithPath: stem + "-shortcut-setup.png"))
                 NSApplication.shared.terminate(nil)
             } catch {
                 NSLog("Snapshot failed: %@", error.localizedDescription)
@@ -54,8 +95,34 @@ private final class MacSnapshotDelegate: NSObject, NSApplicationDelegate {
         _ state: MacDemoBoard.State, scheme: ColorScheme, destination: URL
     ) async throws {
         let model = MacReminderModel(demo: state)
-        let content = MacReminderView(model: model)
-            .frame(width: 380, height: 420)
+        try await render(
+            MacReminderView(model: model), size: NSSize(width: 380, height: 420),
+            scheme: scheme, destination: destination
+        )
+    }
+
+    private func renderQuickAdd(scheme: ColorScheme, destination: URL) async throws {
+        let model = MacReminderModel(demo: .board)
+        let viewModel = MacQuickAddViewModel(model: model) {}
+        viewModel.draft = "Call the dentist about Thursday"
+        try await render(
+            MacQuickAddView(viewModel: viewModel).padding(24),
+            size: NSSize(width: 528, height: 130), scheme: scheme, destination: destination
+        )
+    }
+
+    private func renderShortcutSetup(destination: URL) async throws {
+        try await render(
+            MacShortcutSettingsView(isFirstRun: true) {},
+            size: NSSize(width: 400, height: 220), scheme: .light, destination: destination
+        )
+    }
+
+    private func render<Content: View>(
+        _ view: Content, size: NSSize, scheme: ColorScheme, destination: URL
+    ) async throws {
+        let content = view
+            .frame(width: size.width, height: size.height)
             .background(Color(nsColor: .windowBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .environment(\.colorScheme, scheme)
@@ -63,7 +130,7 @@ private final class MacSnapshotDelegate: NSObject, NSApplicationDelegate {
         let appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)!
         hostingView.appearance = appearance
         let window = NSWindow(
-            contentRect: NSRect(x: -10000, y: 0, width: 380, height: 420),
+            contentRect: NSRect(x: -10000, y: 0, width: size.width, height: size.height),
             styleMask: .borderless, backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
