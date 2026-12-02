@@ -929,6 +929,41 @@ it('rolls back a failed reopen RPC before an unavailable recovery read', async (
   await vi.waitFor(() => expect(control('Complete "Original"').disabled).toBe(false))
 })
 
+it('refreshes the board every 100 ms during sustained reminder notifications', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { clearTimeout, setTimeout }))
+  let notify!: () => void
+  const channel = {
+    on: vi.fn((_event, filter, callback) => {
+      if (filter.table === 'reminders') notify = callback
+      return channel
+    }),
+    subscribe: vi.fn().mockReturnThis(),
+  }
+  db.channel.mockReturnValue(channel)
+  render()
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    for (let batch = 1; batch <= 3; batch++) {
+      stored = [{ ...original, text: `Remote edit ${batch}` }]
+      for (let i = 0; i < 10; i++) {
+        notify()
+        await vi.advanceTimersByTimeAsync(10)
+      }
+      expect(displayed()).toEqual([`Remote edit ${batch}`])
+    }
+    stored = [{ ...original, text: 'After cleanup' }]
+    notify()
+    cleanup?.()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(displayed()).toEqual(['Remote edit 3'])
+  } finally {
+    cleanup?.()
+    vi.useRealTimers()
+  }
+})
+
 it.each(['notification', 'debounced notification', 'online', 'failed reorder'])('replays %s received during reorder reconciliation', async trigger => {
   stored.push({ ...original, id: 'other', text: 'Other', sort_order: 1 })
   await hooks.load!()
