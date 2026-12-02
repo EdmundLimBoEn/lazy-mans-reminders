@@ -71,6 +71,7 @@ type Row = typeof original
 type Result = { data: Row[]; error: null } | { data: null; error: { message: string } }
 const readScope = vi.fn()
 let stored: Row[]
+let rowCap: number
 let reads: ReturnType<typeof deferred<Result>>[]
 type PrefsResult = { data: { max_lines: number } | null; error: null } | { data: null; error: { message: string } }
 let prefsReads: ReturnType<typeof deferred<PrefsResult>>[]
@@ -83,18 +84,21 @@ beforeEach(async () => {
   hooks.cursor = 0
   board = nodes(App()).find(node => node.props.session)!
   hooks.states = []
+  rowCap = Infinity
   stored = [{ ...original }]
   reads = []
   prefsReads = []
   write = deferred()
   db.rpc.mockResolvedValue({ error: null })
   db.from.mockImplementation((table: string) => {
+    let after: string | undefined
     const query = {
+      limit: () => query, gt: (_column: string, value: string) => { after = value; return query },
       select: () => query, eq: (column: string, value: string) => { readScope(table, column, value); return query }, order: () => query,
       maybeSingle: async () => prefsReads.shift()?.promise ?? { data: { max_lines: 6 }, error: null },
       then: (resolve: (result: Result) => void, reject: (reason: unknown) => void) => {
         const pending = reads.shift()
-        return (pending ? pending.promise : Promise.resolve({ data: stored.map(row => ({ ...row })), error: null })).then(resolve, reject)
+        return (pending ? pending.promise : Promise.resolve({ data: stored.filter(row => after === undefined || row.id > after).sort((a, b) => a.id.localeCompare(b.id)).slice(0, rowCap).map(row => ({ ...row })), error: null })).then(resolve, reject)
       },
       update: (changes: unknown) => { db.update(changes); return mutation },
       delete: () => { db.delete(); return mutation },
@@ -551,6 +555,38 @@ it('does not let a pending board read overwrite newer phone capacity', async () 
   subscription.cleanup()
 })
 
+it('loads and reopens a completed reminder beyond the API row cap', async () => {
+  rowCap = 2
+  stored = ['a', 'b', 'c'].map((id, sort_order) => ({
+    ...original, id, text: id, sort_order, is_done: true,
+  }))
+  await hooks.load!()
+  expect(displayed()).toEqual(['a', 'b', 'c'])
+  db.rpc.mockImplementation((name: string) => {
+    if (name === 'reopen_reminder') return { select: () => ({ single: () => write.promise }) }
+    return Promise.resolve({ error: null })
+  })
+  control('Mark "c" active').onClick!()
+  expect(db.rpc).toHaveBeenCalledWith('reopen_reminder', {
+    p_user_id: 'user', p_reminder_id: 'c', p_text: null,
+  })
+  stored[2] = { ...stored[2], is_done: false }
+  write.resolve({ error: null })
+  await vi.waitFor(() => expect(control('Complete "c"').disabled).toBe(false))
+  expect(displayed()).toEqual(['c', 'a', 'b'])
+})
+
+it('keeps the previous board if a later reminder page fails', async () => {
+  const first = deferred<Result>()
+  const second = deferred<Result>()
+  reads.push(first, second)
+  first.resolve({ data: [{ ...original, text: 'Changed' }], error: null })
+  second.resolve({ data: null, error: { message: 'Next page unavailable' } })
+  await hooks.load!()
+  expect(displayed()).toEqual(['Original'])
+  expect(hasCopy('Next page unavailable')).toBe(true)
+})
+
 it('reopens through the owner-locked RPC and reconciles the board', async () => {
   stored = [{ ...original, is_done: true }]
   await hooks.load!()
@@ -706,7 +742,7 @@ it.each(['resolve', 'reject'] as const)('coalesces ten board loads into one pend
   }
 
   const count = (table: string) => db.from.mock.calls.filter(([name]) => name === table).length
-  expect(count('reminders')).toBe(10)
+  expect(count('reminders')).toBe(20)
   expect(count('lock_screen_prefs')).toBe(1)
   if (outcome === 'resolve') pending[0].resolve({ data: { max_lines: 1 }, error: null })
   else pending[0].reject(new Error('Stale preferences'))
@@ -715,7 +751,7 @@ it.each(['resolve', 'reject'] as const)('coalesces ten board loads into one pend
   pending[1].resolve({ data: { max_lines: 8 }, error: null })
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(count('lock_screen_prefs')).toBe(2)
-  expect(count('reminders')).toBe(10)
+  expect(count('reminders')).toBe(20)
 })
 
 it('keeps a preference rejection visible when reminders arrive later', async () => {
@@ -808,7 +844,7 @@ it.each(['SUBSCRIBED', 'online'])('recovers a failed read on %s and removes reco
   const success = db.from.getMockImplementation()!
   db.from.mockImplementation(() => {
     const query = {
-      select: () => query, eq: () => query, order: () => query,
+      select: () => query, eq: () => query, order: () => query, limit: () => query,
       maybeSingle: async () => ({ data: null, error: null }),
       then: (resolve: (value: unknown) => void) => Promise.resolve({ data: null, error: { message: 'Offline' } }).then(resolve),
     }
@@ -928,8 +964,8 @@ it.each(['notification', 'debounced notification', 'online', 'failed reorder'])(
   try {
     await vi.waitFor(() => expect(displayed()).toEqual(['Other', 'Remote edit']))
     expect(control('Mark "Remote edit" active').disabled).toBe(false)
-    // The burst is coalesced into one follow-up read of reminders and prefs.
-    expect(db.from.mock.calls.length).toBe(callsBeforeReplay + 2)
+    // Finish the reconciliation with an empty page, then replay one board load (two pages and prefs).
+    expect(db.from.mock.calls.length).toBe(callsBeforeReplay + 4)
   } finally {
     if (typeof cleanup === 'function') cleanup()
   }
