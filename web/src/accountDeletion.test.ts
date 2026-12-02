@@ -110,6 +110,28 @@ it('shows endpoint errors inside the open deletion alert dialog and clears them 
   expect(render('A').dialogAlert).toBeUndefined()
 })
 
+it('keeps a failed deletion open when session verification fails and checks the account again on retry', async () => {
+  db.auth.getSession
+    .mockResolvedValueOnce({ data: { session: session('A') }, error: null })
+    .mockResolvedValueOnce({ data: { session: null }, error: new Error('Session unavailable') })
+  db.functions.invoke.mockResolvedValueOnce({ data: null, error: new Error('Deletion failed') })
+  render('A').click('Delete account')
+  render('A').click('Delete forever')
+  await vi.waitFor(() => expect(render('A').dialogAlert).toBe('Could not verify your signed-in account. Please try again.'))
+  const failed = render('A')
+  expect(failed.open).toBe(true)
+  expect(failed.disabled('Delete forever')).toBe(false)
+  expect(db.functions.invoke).toHaveBeenCalledTimes(1)
+  expect(db.auth.getSession).toHaveBeenCalledTimes(2)
+
+  db.auth.getSession.mockResolvedValueOnce({ data: { session: session('B') }, error: null })
+  failed.click('Delete forever')
+  await vi.waitFor(() => expect(render('A').open).toBe(false))
+  expect(db.auth.getSession).toHaveBeenCalledTimes(3)
+  expect(db.functions.invoke).toHaveBeenCalledTimes(1)
+  expect(db.auth.signOut).not.toHaveBeenCalled()
+})
+
 it('releases deletion busy state when getSession rejects', async () => {
   db.auth.getSession.mockRejectedValue(
     new DOMException('The quota has been exceeded.', 'QuotaExceededError'),
