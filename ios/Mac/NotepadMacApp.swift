@@ -59,6 +59,8 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 #endif
+        // Unit tests host the app; they must not open windows or grab hotkeys.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
         Self.coordinator?.start()
     }
 
@@ -161,5 +163,5 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         }
         try png.write(to: destination, options: .atomic)
     }
-}
 #endif
+}
