@@ -1084,6 +1084,44 @@ it('keeps an acknowledged deletion out of the list when reconciliation rejects',
   expect(render().submit.children).toBe('Add routine')
 })
 
+it('allows another routine to be edited while an acknowledged pause refresh is pending', async () => {
+  const other = { ...routine, id: 'routine-2', text: 'Other routine' }
+  const paused = { ...routine, enabled: false }
+  const edited = { ...other, text: 'Edited other routine' }
+  mockRead(Promise.resolve({ data: [routine, other], error: null }))
+  await hooks.load!()
+  const row = (id: string) => render().tree.find(node => node.type === 'li' && node.key === id)!
+  const button = (id: string, label: string) => nodes(row(id)).find(node => node.props.children === label && node.props.onClick)!.props
+  const pause = { eq: vi.fn() }
+  pause.eq.mockReturnValueOnce(pause).mockReturnValueOnce(mutationResult({ data: paused, error: null }))
+  db.from.mockReturnValueOnce({ update: () => pause })
+  const older = deferred<ReadResult>()
+  mockRead(older.promise)
+
+  button(routine.id, 'Pause').onClick()
+  await vi.waitFor(() => expect(button(routine.id, 'Resume')).toBeDefined())
+  for (const label of ['Edit', 'Pause', 'Delete routine']) {
+    expect(button(other.id, label).disabled).toBe(false)
+  }
+
+  button(other.id, 'Edit').onClick()
+  expect(render().text.value).toBe(other.text)
+  render().change('routine-text', edited.text)
+  const save = { eq: vi.fn() }
+  save.eq.mockReturnValueOnce(save).mockReturnValueOnce(mutationResult({ data: edited, error: null }))
+  const update = vi.fn(() => save)
+  db.from.mockReturnValueOnce({ update })
+  mockRead(Promise.resolve({ data: [paused, edited], error: null }))
+  await render().form.onSubmit({ preventDefault() {} })
+  expect(update).toHaveBeenCalledExactlyOnceWith({ text: edited.text })
+
+  older.resolve({ data: [paused, other], error: null })
+  await older.promise
+  await Promise.resolve()
+  expect(button(routine.id, 'Resume').disabled).toBe(false)
+  expect(nodes(row(other.id)).some(node => node.props.children === edited.text)).toBe(true)
+})
+
 it.each(['create', 'update', 'pause', 'resume', 'delete'])(
   '%s reconciliation survives an older read completing afterward', async operation => {
     if (operation === 'create') {
