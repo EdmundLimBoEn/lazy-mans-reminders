@@ -42,7 +42,6 @@ export function RoutineReminders({ userId }: { userId: string }) {
   const [loading, setLoading] = useState(true)
   const [readError, setReadError] = useState('')
   const [mutationError, setMutationError] = useState('')
-  const error = mutationError || readError
   const [retainWeeklyStart, setRetainWeeklyStart] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const reminderInputRef = useRef<HTMLInputElement>(null)
@@ -316,8 +315,9 @@ export function RoutineReminders({ userId }: { userId: string }) {
       <div className="flex gap-2"><Button type="submit" disabled={busy || loading}>{busy ? 'Saving…' : editingId ? 'Save routine' : 'Add routine'}</Button>
         {editingId && <Button type="button" variant="outline" onClick={() => { setMutationError(''); reset() }} disabled={busy}>Cancel edit</Button>}</div>
     </form>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {readError && <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => void load()}>Retry</Button>}
+    {mutationError && <p role="alert" className="text-sm text-destructive">{mutationError}</p>}
+    {readError && <p role="alert" className="text-sm text-destructive">{readError}</p>}
+    {readError && <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => void load()}>Retry loading routines</Button>}
     {loading ? <p role="status" className="text-sm">Loading routines…</p>
       : routines.length > 0 ? <ul className="grid gap-3" aria-label="Routine reminders">{routineRows.map(({ routine, content }) => <li key={routine.id} className="grid gap-2 rounded-lg border p-4">
         {content}
@@ -327,7 +327,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void change(routine, true)}>Delete routine</Button>
         </div>
       </li>)}</ul>
-      : error ? null
+      : mutationError || readError ? null
       : <p className="text-sm text-muted-foreground">No routines yet.</p>}
   </section>
 }

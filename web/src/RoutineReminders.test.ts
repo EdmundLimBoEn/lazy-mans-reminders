@@ -838,7 +838,7 @@ it.each([false, true])('clears a failed edit when cancelling or switching routin
   function expectListError() {
     const view = render()
     expect(view.alert).toBe(readFailed ? 'List read failed' : undefined)
-    expect(view.tree.some(node => node.props.children === 'Retry')).toBe(readFailed)
+    expect(view.tree.some(node => node.props.children === 'Retry loading routines')).toBe(readFailed)
   }
 
   function openOther() {
@@ -892,7 +892,7 @@ it('retries failed initial and subscription reads while online without changing 
     render().change('routine-time', '20:30')
 
     recovered = true
-    const retry = render().button('Retry')
+    const retry = render().button('Retry loading routines')
     expect(retry.type).toBe('button')
     retry.onClick()
     await vi.waitFor(() => expect(render().alert).toBeUndefined())
@@ -902,7 +902,7 @@ it('retries failed initial and subscription reads while online without changing 
     expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET', 'GET'])
     expect(view.tree.filter(node => node.type === 'li').map(row => row.key)).toEqual([routine.id])
     expect(view.tree.some(node => node.props.children === routine.text)).toBe(true)
-    expect(view.tree.some(node => node.props.children === 'Retry')).toBe(false)
+    expect(view.tree.some(node => node.props.children === 'Retry loading routines')).toBe(false)
     expect(view.text.value).toBe('Keep my draft')
     expect(view.tree.find(node => node.props.id === 'routine-time')?.props.value).toBe('20:30')
   } finally {
@@ -1229,6 +1229,47 @@ it('reconciles a committed pause after its response rejects without a realtime e
     expect(update).toHaveBeenCalledExactlyOnceWith({ enabled: false })
     await vi.advanceTimersByTimeAsync(1000)
     expect(db.from).toHaveBeenCalledTimes(callsBeforeFailure + 1)
+  } finally {
+    if (typeof cleanup === 'function') cleanup()
+    vi.useRealTimers()
+  }
+})
+
+
+it('retries a failed online read without clearing the edit error or resubmitting the draft', async () => {
+  vi.useFakeTimers()
+  const browser = new EventTarget()
+  vi.stubGlobal('window', browser)
+  const channel = { on: vi.fn(() => channel), subscribe: vi.fn(() => channel) }
+  db.channel.mockReturnValue(channel)
+  render()
+  const cleanup = hooks.effects.at(-1)!()
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    const query = { eq: vi.fn() }
+    query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult({ error: { message: 'Edit failed' } }))
+    const update = vi.fn(() => query)
+    db.from.mockReturnValueOnce({ update })
+    await render().form.onSubmit({ preventDefault() {} })
+    expect(render().alert).toBe('Edit failed')
+
+    mockRead(Promise.resolve({ data: null, error: { message: 'Online refresh failed' } }))
+    browser.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(0)
+    const alerts = () => render().tree.filter(node => node.props.role === 'alert').map(node => node.props.children)
+    expect(alerts()).toEqual(['Edit failed', 'Online refresh failed'])
+
+    const callsBeforeRetry = db.from.mock.calls.length
+    render().button('Retry loading routines').onClick()
+    await vi.advanceTimersByTimeAsync(1000)
+    const view = render()
+    expect(alerts()).toEqual(['Edit failed'])
+    expect(view.tree.some(node => node.props.children === 'Retry loading routines')).toBe(false)
+    expect(view.text.value).toBe('Keep my draft')
+    expect(view.submit.children).toBe('Save routine')
+    expect(db.from).toHaveBeenCalledTimes(callsBeforeRetry + 1)
+    expect(update).toHaveBeenCalledExactlyOnceWith({ text: 'Keep my draft' })
+    expect(db.rpc).not.toHaveBeenCalled()
   } finally {
     if (typeof cleanup === 'function') cleanup()
     vi.useRealTimers()
