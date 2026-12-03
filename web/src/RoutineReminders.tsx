@@ -156,7 +156,8 @@ export function RoutineReminders({ userId }: { userId: string }) {
   async function save(event: FormEvent) {
     event.preventDefault()
     if (busy || !text.trim()) return
-    try { new Intl.DateTimeFormat('en', { timeZone: timezone }) } catch {
+    let resolvedTimezone: string
+    try { resolvedTimezone = new Intl.DateTimeFormat('en', { timeZone: timezone }).resolvedOptions().timeZone } catch {
       setMutationError('Enter a valid timezone, such as Asia/Singapore.')
       return
     }
@@ -169,8 +170,8 @@ export function RoutineReminders({ userId }: { userId: string }) {
       const schedule = {
         interval_days: cadence === 'weekly' ? 7 : Number(days),
         // A draft may still retain its first firing after the original routine is deleted.
-        start_date: cadence === 'weekly' && !retainWeeklyStart ? weeklyStartDate(weekday, timezone) : startDate,
-        local_time: time, timezone,
+        start_date: cadence === 'weekly' && !retainWeeklyStart ? weeklyStartDate(weekday, resolvedTimezone) : startDate,
+        local_time: time, timezone: resolvedTimezone,
       }
       const values = { text: text.trim(), ...schedule }
       const patch: Partial<EditValues> = {}

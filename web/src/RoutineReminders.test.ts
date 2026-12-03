@@ -350,7 +350,12 @@ it('keeps a successful create visible when its refresh rejects', async () => {
   expect(db.rpc).toHaveBeenCalledTimes(1)
 })
 
-it.each(['create', 'update'] as const)('uses the selected timezone for weekly %s start dates', async (operation) => {
+it.each([
+  ['create', 'America/New_York'],
+  ['update', 'America/New_York'],
+  ['create', 'america/new_york'],
+  ['update', 'america/new_york'],
+] as const)('uses the resolved timezone for weekly %s start dates with %s', async (operation, zone) => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-10-26T01:00:00Z'))
   try {
@@ -360,7 +365,7 @@ it.each(['create', 'update'] as const)('uses the selected timezone for weekly %s
     }
     render().change('routine-weekday', '0')
     render().change('routine-time', '22:00')
-    render().change('routine-zone', 'America/New_York')
+    render().change('routine-zone', zone)
     const query = { eq: vi.fn() }
     query.eq.mockReturnValueOnce(query).mockReturnValueOnce(mutationResult({ error: null }))
     const update = vi.fn(() => query)
