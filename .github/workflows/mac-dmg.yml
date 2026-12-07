@@ -98,32 +98,23 @@ jobs:
       contents: write
     env:
       APPLE_TEAM_ID: "DUU8J39BA7"
-      DEVELOPER_ID_CERTIFICATE_P12_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12_BASE64 }}
-      DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
-      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-      ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Require signing and notarization secrets
         env:
           INPUT_NOTARIZE: ${{ inputs.notarize }}
+          HAS_CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12_BASE64 != '' && secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD != '' }}
+          HAS_ASC_KEY: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_PRIVATE_KEY_B64 != '' }}
         run: |
-          set -euo pipefail
-          missing=0
-          names=(DEVELOPER_ID_CERTIFICATE_P12_BASE64 DEVELOPER_ID_CERTIFICATE_PASSWORD)
-          if [ "${INPUT_NOTARIZE:-true}" != "false" ]; then
-            names+=(ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY_B64)
+          if [ "${HAS_CERTIFICATE}" != "true" ]; then
+            echo "::error::Configure DEVELOPER_ID_CERTIFICATE_P12_BASE64 and DEVELOPER_ID_CERTIFICATE_PASSWORD in docs/macos-dmg.md."
+            exit 1
           fi
-          for name in "${names[@]}"
-          do
-            if [ -z "${!name:-}" ]; then
-              echo "::error::Missing required secret ${name}. See docs/macos-dmg.md. Refusing to ship an unsigned DMG."
-              missing=1
-            fi
-          done
-          exit "${missing}"
+          if [ "${INPUT_NOTARIZE:-true}" != "false" ] && [ "${HAS_ASC_KEY}" != "true" ]; then
+            echo "::error::Configure ASC_KEY_ID, ASC_ISSUER_ID and ASC_PRIVATE_KEY_B64 in docs/macos-dmg.md, or turn off notarize for a test build."
+            exit 1
+          fi
 
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
@@ -171,12 +162,18 @@ jobs:
           } >> "${GITHUB_ENV}"
 
       - name: Import Developer ID certificate into a temporary keychain
+        env:
+          DEVELOPER_ID_CERTIFICATE_P12_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12_BASE64 }}
+          DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
+          umask 077
           keychain="${RUNNER_TEMP}/notepad-signing.keychain-db"
+          echo "KEYCHAIN=${keychain}" >> "${GITHUB_ENV}"
           keychain_password="$(openssl rand -hex 24)"
           echo "::add-mask::${keychain_password}"
           p12="${RUNNER_TEMP}/developer-id.p12"
+          trap 'rm -f "${p12}"' EXIT
           python3 -c 'import base64,os,pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["DEVELOPER_ID_CERTIFICATE_P12_BASE64"]))' "${p12}"
           curl -fsSL -o "${RUNNER_TEMP}/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
           security create-keychain -p "${keychain_password}" "${keychain}"
@@ -196,25 +193,26 @@ jobs:
             security find-identity -v -p codesigning "${keychain}"
             exit 1
           fi
-          {
-            echo "KEYCHAIN=${keychain}"
-            echo "SIGN_IDENTITY=${identity}"
-          } >> "${GITHUB_ENV}"
+          echo "SIGN_IDENTITY=${identity}" >> "${GITHUB_ENV}"
 
       - name: Write App Store Connect API key
         if: env.NOTARIZE == '1'
+        env:
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
         run: |
           set -euo pipefail
+          umask 077
           key_dir="${RUNNER_TEMP}/private_keys"
           mkdir -p "${key_dir}"
-          key_path="${key_dir}/AuthKey_${ASC_KEY_ID}.p8"
+          key_path="${key_dir}/notary-key.p8"
           python3 -c 'import base64,os,pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["ASC_PRIVATE_KEY_B64"]))' "${key_path}"
-          chmod 600 "${key_path}"
           echo "ASC_KEY_PATH=${key_path}" >> "${GITHUB_ENV}"
 
       - name: Build, sign, notarize and staple
         env:
           OUT_DIR: ${{ runner.temp }}/dist
+          ASC_KEY_ID: ${{ env.NOTARIZE == '1' && secrets.ASC_KEY_ID || '' }}
+          ASC_ISSUER_ID: ${{ env.NOTARIZE == '1' && secrets.ASC_ISSUER_ID || '' }}
         run: ./scripts/mac-release.sh
 
       - name: Verify the shipped DMG from a clean mount
