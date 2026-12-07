@@ -30,7 +30,7 @@ jobs:
       run-ios: ${{ steps.changes.outputs.run-ios }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 2
 
@@ -64,10 +64,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Select stable Xcode
-        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "27.1"
 
@@ -100,7 +100,7 @@ jobs:
         run: ./scripts/ios-release-build.sh
 
       - name: Save Release SDK metadata
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ios-release-sdk-metadata
           path: ${{ runner.temp }}/ios-release-metadata.json
@@ -121,7 +121,7 @@ jobs:
 
       - name: Save test diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ios-test-results
           path: ${{ runner.temp }}/ios.xcresult
@@ -133,10 +133,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Select stable Xcode
-        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "27.1"
 
@@ -197,7 +197,7 @@ jobs:
           printf 'NOTEPAD_MAC_SCREENSHOTS=%s\n' "$screenshots" >> "$GITHUB_ENV"
 
       - name: Upload menu bar screenshots
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: notepad-mac-screenshots
           path: ${{ env.NOTEPAD_MAC_SCREENSHOTS }}/*.png
