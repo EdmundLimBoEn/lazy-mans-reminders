@@ -23,7 +23,7 @@ Notepad for Mac ships outside the Mac App Store as a Developer ID signed, notari
 | `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_B64` | Already set (shared with `ios-testflight.yml`). Notarization uses them. |
 | `DEVELOPER_ID_CERTIFICATE_P12_BASE64`, `DEVELOPER_ID_CERTIFICATE_PASSWORD` | Must be added. The Developer ID Application certificate for team DUU8J39BA7, exported as a `.p12` with its private key. |
 
-The release job fails at its first step if any secret is missing. It never produces an unsigned release build.
+The first step that needs a credential fails if it is missing. Signed test builds need the Developer ID certificate and password. Only notarized builds need the App Store Connect key.
 
 ## Still needs a real Mac
 
