@@ -64,6 +64,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -77,6 +79,11 @@ jobs:
           type initdb postgres
           python3 -B -m unittest discover -s scripts/tests -v
       - run: python3 scripts/check_migration_versions.py
+      - name: Require SQL fixtures for new migrations
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/check_migration_tests.py "$BASE_SHA"
       - name: Check release script syntax
         run: |
           status=0
