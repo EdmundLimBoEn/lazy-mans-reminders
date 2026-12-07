@@ -13,6 +13,7 @@ Notepad for Mac ships outside the Mac App Store as a Developer ID signed, notari
 ## Running it
 
 - **Dry run, artifact only:** Actions, "Notepad for Mac DMG", Run workflow. Leave "publish" off. Optionally set the version to stamp (blank uses `MARKETING_VERSION` in `ios/project.yml`).
+- **Signed test build:** Turn off "notarize" and leave "publish" off. The downloaded DMG is named `Notepad-<version>-unnotarized.dmg`, and its mounted volume says "Unnotarized".
 - **Publish:** run it with "publish" on, or push a tag named `mac-v<version>`. Both attach the DMG and its `.sha256` to the GitHub Release `mac-v<version>`.
 - Pull requests that touch the Mac app build an ad-hoc DMG only to prove packaging. They never see secrets.
 

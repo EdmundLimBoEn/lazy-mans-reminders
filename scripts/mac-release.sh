@@ -120,13 +120,19 @@ if [ "${notarize}" = "1" ]; then
 fi
 
 mkdir -p "${out_dir}"
-dmg="${out_dir}/Notepad-${version}.dmg"
+name="Notepad-${version}"
+volume="Notepad ${version}"
+if [ "${notarize}" != "1" ]; then
+  name+="-unnotarized"
+  volume+=" (Unnotarized)"
+fi
+dmg="${out_dir}/${name}.dmg"
 staging="${work}/dmg"
 mkdir -p "${staging}"
 ditto "${app}" "${staging}/Notepad.app"
 ln -s /Applications "${staging}/Applications"
 rm -f "${dmg}"
-hdiutil create -volname "Notepad ${version}" -srcfolder "${staging}" \
+hdiutil create -volname "${volume}" -srcfolder "${staging}" \
   -fs HFS+ -format UDZO -ov "${dmg}"
 
 if [ "${identity}" != "-" ]; then
@@ -144,5 +150,5 @@ fi
 (cd "${out_dir}" && shasum -a 256 "$(basename "${dmg}")" > "$(basename "${dmg}").sha256")
 echo "DMG_PATH=${dmg}"
 if [ -n "${GITHUB_ENV:-}" ]; then
-  echo "DMG_PATH=${dmg}" >> "${GITHUB_ENV}"
+  printf 'DMG_PATH=%s\nDMG_NAME=%s\n' "${dmg}" "${name}" >> "${GITHUB_ENV}"
 fi
