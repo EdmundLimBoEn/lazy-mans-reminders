@@ -101,6 +101,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Require signing and notarization secrets
+        env:
+          INPUT_NOTARIZE: ${{ inputs.notarize }}
+          HAS_CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12_BASE64 != '' && secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD != '' }}
+          HAS_ASC_KEY: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_PRIVATE_KEY_B64 != '' }}
+        run: |
+          if [ "${HAS_CERTIFICATE}" != "true" ]; then
+            echo "::error::Configure DEVELOPER_ID_CERTIFICATE_P12_BASE64 and DEVELOPER_ID_CERTIFICATE_PASSWORD in docs/macos-dmg.md."
+            exit 1
+          fi
+          if [ "${INPUT_NOTARIZE:-true}" != "false" ] && [ "${HAS_ASC_KEY}" != "true" ]; then
+            echo "::error::Configure ASC_KEY_ID, ASC_ISSUER_ID and ASC_PRIVATE_KEY_B64 in docs/macos-dmg.md, or turn off notarize for a test build."
+            exit 1
+          fi
+
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
           xcode-version: "27.1"
@@ -152,12 +167,6 @@ jobs:
           DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
-          for name in DEVELOPER_ID_CERTIFICATE_P12_BASE64 DEVELOPER_ID_CERTIFICATE_PASSWORD; do
-            if [ -z "${!name:-}" ]; then
-              echo "::error::Configure ${name} as described in docs/macos-dmg.md before building a signed DMG."
-              exit 1
-            fi
-          done
           umask 077
           keychain="${RUNNER_TEMP}/notepad-signing.keychain-db"
           echo "KEYCHAIN=${keychain}" >> "${GITHUB_ENV}"
@@ -192,10 +201,6 @@ jobs:
           ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
         run: |
           set -euo pipefail
-          if [ -z "${ASC_PRIVATE_KEY_B64:-}" ]; then
-            echo "::error::Configure ASC_PRIVATE_KEY_B64 as described in docs/macos-dmg.md, or turn off notarize for a test build."
-            exit 1
-          fi
           umask 077
           key_dir="${RUNNER_TEMP}/private_keys"
           mkdir -p "${key_dir}"
