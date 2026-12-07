@@ -10,7 +10,7 @@ on:
       - 'mcp/**'
       - 'supabase/**'
       - 'scripts/**'
-      - '.github/workflows/web-mcp-checks.yml'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -29,8 +29,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
@@ -48,8 +48,8 @@ jobs:
       run:
         working-directory: mcp
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
@@ -63,10 +63,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Check workflow action runtimes
+        run: |
+          python3 -m pip install PyYAML==6.0.3
+          python3 scripts/check_action_runtimes.py
       - name: Validate privacy declarations when the compliance helper is present
         if: hashFiles('scripts/check_privacy_manifest.py') != ''
         run: |
@@ -91,8 +95,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+      - uses: actions/checkout@v5
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.x
       - name: Cache Deno test dependencies with retries
