@@ -45,6 +45,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
   const [retainWeeklyStart, setRetainWeeklyStart] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const reminderInputRef = useRef<HTMLInputElement>(null)
+  const editButtonRef = useRef<HTMLButtonElement>(null)
   const editStart = useRef<EditValues | null>(null)
   const attemptedEdits = useRef(new Set<keyof EditValues>())
   const reconciledRows = useRef<Routine[] | null>(null)
@@ -337,7 +338,11 @@ export function RoutineReminders({ userId }: { userId: string }) {
       </div>
       <p className="text-xs text-muted-foreground">The timezone stays fixed when you travel. Delivery can take up to a minute, plus network delays.</p>
       <div className="flex gap-2"><Button type="submit" disabled={busy || loading}>{busy ? 'Saving…' : editingId ? 'Save routine' : 'Add routine'}</Button>
-        {editingId && <Button type="button" variant="outline" onClick={() => { setMutationError(''); reset() }} disabled={busy}>Cancel edit</Button>}</div>
+        {editingId && <Button type="button" variant="outline" onClick={() => {
+          setMutationError('')
+          editButtonRef.current?.focus()
+          reset()
+        }} disabled={busy}>Cancel edit</Button>}</div>
     </form>
     {mutationError && <p role="alert" className="text-sm text-destructive">{mutationError}</p>}
     {readError && <p role="alert" className="text-sm text-destructive">{readError}</p>}
@@ -346,7 +351,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       : routines.length > 0 ? <ul className="grid gap-3" aria-label="Routine reminders">{routineRows.map(({ routine, content }) => <li key={routine.id} className="grid gap-2 rounded-lg border p-4">
         {content}
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => edit(routine)}>Edit</Button>
+          <Button ref={editingId === routine.id ? editButtonRef : undefined} size="sm" variant="outline" disabled={busy} onClick={() => edit(routine)}>Edit</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void change(routine, false)}>{routine.enabled ? 'Pause' : 'Resume'}</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void change(routine, true)}>Delete routine</Button>
         </div>
