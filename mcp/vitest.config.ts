@@ -7,6 +7,7 @@ export default defineConfig({
   test: {
     server: { deps: { inline: ['@cloudflare/workers-oauth-provider'] } },
     environment: 'node',
+    clearMocks: true,
     include: ['src/**/*.test.ts'],
   },
 })

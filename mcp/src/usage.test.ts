@@ -6,7 +6,6 @@ import { recordAgentUsage } from './usage'
 
 vi.mock('./auth', () => ({ createServiceRoleClient: vi.fn() }))
 afterEach(() => {
-  vi.mocked(waitUntil).mockClear()
   vi.mocked(createServiceRoleClient).mockReset()
   vi.useRealTimers()
 })
@@ -25,12 +24,6 @@ describe('optional agent usage', () => {
     expect(JSON.parse(init!.body as string)).toEqual({ p_user_id: 'owner', p_event: 'agent_oauth_connected' })
   })
 
-  it('does no work by default', async () => {
-    await recordAgentUsage({} as Env, 'owner', 'mcp_list')
-    expect(createServiceRoleClient).not.toHaveBeenCalled()
-    expect(waitUntil).not.toHaveBeenCalled()
-  })
-
   it('aborts a stalled request after one second without rejecting', async () => {
     vi.useFakeTimers()
     const fetch = vi.fn<typeof globalThis.fetch>((_url, init) => new Promise((_resolve, reject) => {
@@ -45,5 +38,11 @@ describe('optional agent usage', () => {
     await vi.advanceTimersByTimeAsync(1000)
     await expect(pending).resolves.toBeUndefined()
     expect(fetch.mock.calls[0][1]!.signal!.aborted).toBe(true)
+  })
+
+  it('does no work by default', async () => {
+    await recordAgentUsage({} as Env, 'owner', 'mcp_list')
+    expect(createServiceRoleClient).not.toHaveBeenCalled()
+    expect(waitUntil).not.toHaveBeenCalled()
   })
 })
