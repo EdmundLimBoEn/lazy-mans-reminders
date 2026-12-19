@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { supabase } from './supabase'
+import { listenForConnectionRecovery } from './lib/connectionRefresh'
 import { localDate, routineSummary, weeklyStartDate, WEEKDAYS, type Routine } from './lib/routines'
 
 type EditValues = Pick<Routine, 'text' | 'interval_days' | 'start_date' | 'local_time' | 'timezone'>
@@ -118,7 +119,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
     }
 
     scheduleRefresh.current = schedule
-    window.addEventListener('online', refresh)
+    const stopListening = listenForConnectionRecovery(refresh)
     void refresh()
     const ownerChanges = { schema: 'public', table: 'routine_reminders', filter: `user_id=eq.${userId}` }
     const channel = supabase.channel(`routines:${userId}`)
@@ -133,7 +134,7 @@ export function RoutineReminders({ userId }: { userId: string }) {
       stopped = true
       scheduleRefresh.current = null
       readGeneration.current += 1
-      window.removeEventListener('online', refresh)
+      stopListening()
       clearTimeout(timer)
       void supabase.removeChannel(channel)
     }

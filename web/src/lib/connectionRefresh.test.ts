@@ -3,6 +3,28 @@ import { connectionRefresh } from './connectionRefresh'
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('reads fresh data on cache restoration without duplicating the initial page load', async () => {
+  const browser = new EventTarget()
+  vi.stubGlobal('window', browser)
+  const show = (persisted: boolean) =>
+    browser.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }))
+  let saved = 'Original'
+  const snapshots: string[] = []
+  const recovery = connectionRefresh(async () => { snapshots.push(saved) }, vi.fn())
+  show(false)
+  await Promise.resolve()
+  expect(snapshots).toEqual(['Original'])
+
+  saved = 'Edited elsewhere'
+  show(true)
+  await Promise.resolve()
+  expect(snapshots).toEqual(['Original', 'Edited elsewhere'])
+  recovery.dispose()
+  show(true)
+  await Promise.resolve()
+  expect(snapshots).toHaveLength(2)
+})
+
 it('coalesces overlapping recovery signals into one follow-up read', async () => {
   const browser = new EventTarget()
   vi.stubGlobal('window', browser)
