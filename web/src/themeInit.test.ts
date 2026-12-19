@@ -21,7 +21,7 @@ function runThemeInit(stored: string | null, prefersDark: boolean, startDark = f
   const attrs: Record<string, string> = {}
   // startDark simulates a stale class, so the script must remove it as well as add it.
   const classes = new Set<string>(startDark ? ['dark'] : [])
-  const meta = {
+  const meta: Pick<HTMLMetaElement, 'content' | 'setAttribute'> = {
     content: THEME_COLOR.light,
     setAttribute(name: string, value: string) {
       if (name === 'content') this.content = value
