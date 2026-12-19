@@ -125,6 +125,16 @@ describe('prefixAgentText', () => {
     expect(prefixAgentText({ text: '   ', agentName: 'Codex' })).toEqual({ kind: 'invalid_text' })
   })
 
+  it('applies the limit after trimming and adding the agent prefix', () => {
+    const padding = ' '.repeat(2048)
+    const text = '😀'.repeat(496)
+    const agentName = `${padding}A${padding}`
+    expect(prefixAgentText({ text: `${padding}${text}${padding}`, agentName })).toEqual({
+      kind: 'ok', text: `[A] ${text}`,
+    })
+    expect(prefixAgentText({ text: `${padding}${text}a`, agentName })).toEqual({ kind: 'invalid_text' })
+  })
+
   it('rejects when prefix plus text exceeds 500', () => {
     expect(prefixAgentText({ text: 'x'.repeat(493), agentName: 'Codex' })).toEqual({
       kind: 'invalid_text',

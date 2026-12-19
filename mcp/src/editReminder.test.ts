@@ -85,6 +85,15 @@ describe('edit reminder', () => {
     },
   )
 
+  it('accepts a padded Unicode edit and preserves it after a large invalid replacement', async () => {
+    const { edit, row } = setup()
+    const full = '😀'.repeat(500)
+    const padding = ' '.repeat(2048)
+    expect(await edit(`${padding}${full}${padding}`)).toMatchObject({ kind: 'changed', reminder: { text: full } })
+    expect(await edit('x'.repeat(65_536))).toEqual({ kind: 'invalid_text' })
+    expect(row.text).toBe(full)
+  })
+
   it.each([
     ['LMR_INVALID_TEXT', { kind: 'invalid_text' }],
     ['private storage details', { kind: 'storage', message: CLIENT_STORAGE_ERROR }],
