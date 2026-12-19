@@ -27,8 +27,12 @@ export function readStoredPreference(): ThemePreference {
   return 'system'
 }
 
-export function prefersDarkScheme(): boolean {
-  return window.matchMedia('(prefers-color-scheme: dark)').matches
+export function darkSchemeQuery(): MediaQueryList | null {
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)')
+  } catch {
+    return null
+  }
 }
 
 /** Class on <html> that turns CSS transitions off while the palette swaps (rule in styles.css). */

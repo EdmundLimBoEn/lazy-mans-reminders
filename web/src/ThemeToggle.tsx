@@ -3,9 +3,9 @@ import { Monitor, Moon, Sun } from 'lucide-react'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   applyResolvedTheme,
+  darkSchemeQuery,
   isThemePreference,
   persistPreference,
-  prefersDarkScheme,
   readStoredPreference,
   resolveTheme,
   THEME_STORAGE_KEY,
@@ -32,9 +32,9 @@ export function ThemeToggle() {
   }, [])
 
   useEffect(() => {
-    applyResolvedTheme(resolveTheme(preference, prefersDarkScheme()))
-    if (preference !== 'system') return
-    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const media = preference === 'system' ? darkSchemeQuery() : null
+    applyResolvedTheme(resolveTheme(preference, media?.matches ?? false))
+    if (!media?.addEventListener) return
     const onChange = () => applyResolvedTheme(resolveTheme('system', media.matches))
     media.addEventListener('change', onChange)
     return () => media.removeEventListener('change', onChange)
