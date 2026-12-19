@@ -9,8 +9,12 @@ import { MCP_ORIGIN } from './mcp'
 it.each([
   ['offline', 'valid'],
   ['offline', 'expired'],
+  ['502', 'valid'],
+  ['502', 'expired'],
   ['503', 'valid'],
   ['503', 'expired'],
+  ['504', 'valid'],
+  ['504', 'expired'],
   ['429', 'valid'],
   ['429', 'expired'],
 ] as const)('rechecks consent after %s when the request is %s', async (failure, result) => {
@@ -25,7 +29,10 @@ it.each([
   else if (failure === '429') fetchConsent.mockResolvedValueOnce(Response.json(
     { error: 'rate_limited' }, { status: 429, headers: { 'Retry-After': '60' } },
   ))
-  else fetchConsent.mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }))
+  else if (failure === '503') fetchConsent.mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }))
+  else fetchConsent.mockResolvedValueOnce(new Response('<html>Gateway error</html>', {
+    status: Number(failure), headers: { 'Content-Type': 'text/html' },
+  }))
   fetchConsent.mockResolvedValueOnce(result === 'valid'
       ? Response.json({ summary })
       : Response.json({ error: 'expired_state' }, { status: 400 }))
@@ -65,8 +72,14 @@ it.each([
     expect(allow.disabled).toBe(result === 'expired')
     expect([...container.querySelectorAll('button')].some(button => button.textContent === 'Retry')).toBe(false)
     const alert = container.querySelector('[role="alert"]')
-    if (result === 'expired') expect(alert?.textContent).toContain('expired')
-    else expect(alert).toBeNull()
+    if (result === 'expired') {
+      expect(alert?.textContent).toContain('expired')
+      expect(container.textContent).not.toContain(summary.client.name)
+    } else {
+      expect(alert).toBeNull()
+      expect(container.textContent).toContain(summary.client.name)
+      expect(container.textContent).toContain(summary.redirectOrigin)
+    }
 
     await act(async () => { window.dispatchEvent(new Event('online')) })
     expect(fetchConsent).toHaveBeenCalledTimes(2)

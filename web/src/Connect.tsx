@@ -77,7 +77,7 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
         })
         const body = await response.json().catch(() => null) as { error?: string } | null
         if (cancelled) return
-        if (response.status === 503 || response.status === 429) {
+        if ([429, 502, 503, 504].includes(response.status)) {
           retryableFailure(response)
           return
         }
