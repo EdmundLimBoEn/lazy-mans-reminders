@@ -20,6 +20,13 @@ const UUID =
 
 type ReminderSelect = ReminderRow & { user_id?: string }
 
+function exceedsReminderLimit(text: string): boolean {
+  const limit = 500
+  // One code point uses one or two UTF-16 units. Only count the ambiguous range.
+  if (text.length <= limit) return false
+  return text.length > 2 * limit || [...text].length > limit
+}
+
 export function prefixAgentText(input: {
   text: string
   agentName: string
@@ -29,7 +36,7 @@ export function prefixAgentText(input: {
   const name = input.agentName.trim()
   const stored = name === '' ? trimmed : `[${name}] ${trimmed}`
   // Match PostgreSQL char_length, including the agent prefix.
-  if ([...stored].length > 500) return { kind: 'invalid_text' }
+  if (exceedsReminderLimit(stored)) return { kind: 'invalid_text' }
   return { kind: 'ok', text: stored }
 }
 
@@ -205,7 +212,7 @@ async function editReminder(
   if (!UUID.test(reminderId)) return { kind: 'not_found' }
   // Editing replaces visible text, including any prefix the caller chooses to keep.
   const trimmed = text.trim()
-  if (trimmed.length < 1 || [...trimmed].length > 500) return { kind: 'invalid_text' }
+  if (trimmed.length < 1 || exceedsReminderLimit(trimmed)) return { kind: 'invalid_text' }
 
   const { data, error } = await supabase.from('reminders')
     .update({ text: trimmed })
