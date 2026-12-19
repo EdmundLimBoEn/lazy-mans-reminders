@@ -9,6 +9,9 @@
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
 web/.env.local
 ios/Config.xcconfig
 supabase/.env.functions
@@ -26,7 +29,6 @@ web/.wrangler/
 mcp/node_modules/
 mcp/*.tsbuildinfo
 mcp/.wrangler/
-mcp/.dev.vars
 mcp/worker-configuration.d.ts
 
 # Supabase CLI
