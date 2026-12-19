@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { resolveObjectURL } from 'node:buffer'
+import { afterEach, beforeEach, expect, it, type MockInstance, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import App from './App'
@@ -95,11 +96,17 @@ let reminderFailurePage: number | undefined
 let reminderRejectionPage: number | undefined
 let afterReminderRead: (() => void) | undefined
 const reminderRequests: { after?: string; from: number; to: number; order?: string; userId?: string; columns?: string }[] = []
-const click = vi.fn(() => {
-  expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+const click = vi.fn(function (this: { href: string }) {
+  return resolveObjectURL(this.href)
 })
 const createElement = vi.fn(() => ({ href: '', download: '', click }))
-const createObjectURL = vi.fn<(blob: Blob) => string>(() => 'blob:export')
+let createObjectURL: MockInstance<typeof URL.createObjectURL>
+
+function downloadedBlob() {
+  const result = click.mock.results.at(-1)
+  if (result?.type !== 'return' || !result.value) throw new Error('No live Blob at download time')
+  return result.value
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -122,8 +129,8 @@ beforeEach(() => {
   afterReminderRead = undefined
   vi.stubGlobal('window', { location: { pathname: '/' }, clearTimeout })
   vi.stubGlobal('document', { createElement })
-  vi.spyOn(URL, 'createObjectURL').mockImplementation(createObjectURL)
-  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  createObjectURL = vi.spyOn(URL, 'createObjectURL')
+  vi.spyOn(URL, 'revokeObjectURL')
   db.from.mockImplementation((table: string) => {
     if (table === 'reminders') {
       let order: string | undefined
@@ -165,10 +172,19 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => {
-  unmount()
-  vi.restoreAllMocks()
-  vi.unstubAllGlobals()
+afterEach(async () => {
+  try {
+    unmount()
+    // The download releases its URL on the next turn. Keep that work in this test.
+    for (const result of createObjectURL.mock.results) {
+      if (result.type === 'return') {
+        await vi.waitFor(() => expect(resolveObjectURL(result.value)).toBeUndefined())
+      }
+    }
+  } finally {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
 })
 
 it('rejects a preference-only failure without downloading and permits a successful retry', async () => {
@@ -188,10 +204,8 @@ it('rejects a preference-only failure without downloading and permits a successf
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
   expect(render('A').download?.disabled).toBe(false)
   expect(render('A').text).not.toContain('Preference read failed')
-  const payload = JSON.parse(await createObjectURL.mock.calls[0][0].text())
+  const payload = JSON.parse(await downloadedBlob().text())
   expect(payload.lock_screen.max_lines).toBe(7)
-  await settleExport()
-  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:export')
 })
 
 it('exports the default capacity when preferences are missing after a realtime update', async () => {
@@ -203,7 +217,7 @@ it('exports the default capacity when preferences are missing after a realtime u
   preferences = { data: null, error: null }
   render('A').click('Download my data')
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
-  const payload = JSON.parse(await createObjectURL.mock.calls[0][0].text())
+  const payload = JSON.parse(await downloadedBlob().text())
   expect(payload.lock_screen.max_lines).toBe(6)
 })
 
@@ -221,7 +235,7 @@ it.each([0, 1000, 2005])('downloads all %i reminders in stable order with the ex
   reminderRows = reminders(count)
   render('A').click('Download my data')
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
-  const blob = createObjectURL.mock.calls[0][0]
+  const blob = downloadedBlob()
   const serialized = await blob.text()
   const payload = JSON.parse(serialized)
   expect(payload).toEqual({
@@ -245,7 +259,7 @@ it('continues after short pages when the API cap is smaller than the requested p
   reminderCap = 3
   render('A').click('Download my data')
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
-  const payload = JSON.parse(await createObjectURL.mock.calls[0][0].text())
+  const payload = JSON.parse(await downloadedBlob().text())
   expect(payload.reminders).toEqual([...reminderRows].reverse())
   expect(reminderRequests.map(request => request.after)).toEqual([undefined, 'r00002', 'r00005', 'r00007'])
   expect(reminderRequests.every(request => request.to >= request.from)).toBe(true)
@@ -263,7 +277,7 @@ it('does not download partial reminders when a later page fails and allows retry
   reminderFailurePage = undefined
   render('A').click('Download my data')
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
-  const payload = JSON.parse(await createObjectURL.mock.calls[0][0].text())
+  const payload = JSON.parse(await downloadedBlob().text())
   expect(payload.reminders).toEqual([...reminderRows].reverse())
 })
 
@@ -283,12 +297,10 @@ it.each(['rejected reminder page', 'URL creation failure'])('recovers from a %s 
   render('A').click('Download my data')
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
   expect(render('A').download?.disabled).toBe(false)
-  const payload = JSON.parse(await createObjectURL.mock.calls.at(-1)![0].text())
+  const payload = JSON.parse(await downloadedBlob().text())
   expect(payload.reminders).toEqual([...reminderRows].reverse())
   expect(payload.account.user_id).toBe('A')
   expect(payload.lock_screen.max_lines).toBe(7)
-  await settleExport()
-  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:export')
 })
 
 it('releases the object URL if preparing the download fails', async () => {
@@ -297,7 +309,7 @@ it('releases the object URL if preparing the download fails', async () => {
   await vi.waitFor(() => expect(render('A').download?.disabled).toBe(false))
   expect(render('A').text).toContain('Download element failed')
   expect(click).not.toHaveBeenCalled()
-  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export')
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith(createObjectURL.mock.results[0].value)
 })
 
 it.each(['r00000', 'r00999'])('does not skip untouched reminders when fetched reminder %s is deleted between pages', async (deletedId) => {
@@ -310,7 +322,7 @@ it.each(['r00000', 'r00999'])('does not skip untouched reminders when fetched re
   }
   render('A').click('Download my data')
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
-  const payload = JSON.parse(await createObjectURL.mock.calls[0][0].text())
+  const payload = JSON.parse(await downloadedBlob().text())
   expect(reminderRows).toHaveLength(1001)
   expect(payload.reminders).toEqual(expected)
 })
@@ -337,7 +349,7 @@ it.each([1, 2])('cancels an export when auth changes during reminder page %i', a
   afterReminderRead = undefined
   render('B').click('Download my data')
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
-  const payload = JSON.parse(await createObjectURL.mock.calls[0][0].text())
+  const payload = JSON.parse(await downloadedBlob().text())
   expect(payload.account.user_id).toBe('B')
 })
 
@@ -362,8 +374,9 @@ it.each(['account change', 'sign out', 'unmount'])('cancels after pagination whi
 it('keeps the export blob URL alive until after the download click', async () => {
   render('A').click('Download my data')
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
-  await settleExport()
-  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:export')
+  expect(JSON.parse(await downloadedBlob().text()).account.user_id).toBe('A')
+  const url = createElement.mock.results[0].value.href
+  await vi.waitFor(() => expect(resolveObjectURL(url)).toBeUndefined())
 })
 
 it('continues exporting across a token refresh for the same account', async () => {
@@ -376,6 +389,6 @@ it('continues exporting across a token refresh for the same account', async () =
   }
   render('A').click('Download my data')
   await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1))
-  const payload = JSON.parse(await createObjectURL.mock.calls[0][0].text())
+  const payload = JSON.parse(await downloadedBlob().text())
   expect(payload.reminders).toEqual([...reminderRows].reverse())
 })
