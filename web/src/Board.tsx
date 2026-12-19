@@ -726,7 +726,10 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
                                 onChange={(event) => {
                                   if (isReminderTextWithinLimit(event.target.value)) setEditText(event.target.value)
                                 }}
-                                onKeyDown={(event) => { if (event.key === 'Escape') setEditingId(null) }}
+                                onKeyDown={({ key, nativeEvent }) => {
+                                  // Some browsers end composition just before the IME's final keydown.
+                                  if (key === 'Escape' && !nativeEvent.isComposing && nativeEvent.keyCode !== 229) setEditingId(null)
+                                }}
                                 aria-label={`Edit reminder: ${reminder.text}`}
                                 autoFocus
                               />
