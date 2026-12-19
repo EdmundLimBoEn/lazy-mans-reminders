@@ -114,7 +114,7 @@ it.each(['offline', 'stalled error body'])('retries a failed initial list reques
   expect(fetchMock).toHaveBeenCalledTimes(2)
   expect(fetchMock.mock.calls).toEqual(Array.from({ length: 2 }, () => [
     expect.stringMatching(/\/grants$/),
-    { headers: { Authorization: 'Bearer token' } },
+    { headers: { Authorization: 'Bearer token' }, signal: expect.any(AbortSignal) },
   ]))
 })
 
@@ -152,6 +152,7 @@ it('reloads with the refreshed token when revocation finishes after token rotati
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
   expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/grants$/), {
     headers: { Authorization: 'Bearer refreshed-token' },
+    signal: expect.any(AbortSignal),
   })
 
   refreshRead.resolve(response([agent]))
@@ -286,6 +287,7 @@ it.each(['http error', 'rejection'])('keeps the refreshed agent list alongside a
   if (outcome === 'rejection') {
     expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/grants$/), {
       headers: { Authorization: 'Bearer refreshed-token' },
+      signal: expect.any(AbortSignal),
     })
   }
   await vi.waitFor(() => {
@@ -316,7 +318,7 @@ it.each([502, 504])('reconciles a revoke after gateway response %i', async statu
     [expect.stringMatching(/\/grants\/revoke$/), expect.objectContaining({
       method: 'POST', body: JSON.stringify({ grantId: agent.id }),
     })],
-    [expect.stringMatching(/\/grants$/), { headers: { Authorization: 'Bearer token' } }],
+    [expect.stringMatching(/\/grants$/), { headers: { Authorization: 'Bearer token' }, signal: expect.any(AbortSignal) }],
   ])
 
   followUp.resolve(response([other]))
@@ -343,6 +345,7 @@ it.each(['absent', 'present', 'failed'])('reconciles a lost revoke response with
   expect(error()).toBe('Could not reach the agent connector.')
   expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/grants$/), {
     headers: { Authorization: 'Bearer token' },
+    signal: expect.any(AbortSignal),
   })
 
   if (outcome === 'failed') followUp.reject(new Error('Offline'))

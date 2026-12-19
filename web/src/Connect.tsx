@@ -45,6 +45,7 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
 
   useEffect(() => {
     if (!state) return
+    const request = new AbortController()
     let cancelled = false
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     const retry = () => setAttempt(value => value + 1)
@@ -75,6 +76,7 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
       try {
         const response = await fetch(`${MCP_ORIGIN}/consent?state=${encodeURIComponent(state)}`, {
           headers: { Authorization: `Bearer ${session.access_token}` },
+          signal: request.signal,
         })
         if (cancelled) return
         if (response.status === 503 || response.status === 429) {
@@ -102,6 +104,7 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
     void loadConsent()
     return () => {
       cancelled = true
+      request.abort()
       clearTimeout(retryTimer)
       window.removeEventListener('online', retry)
     }

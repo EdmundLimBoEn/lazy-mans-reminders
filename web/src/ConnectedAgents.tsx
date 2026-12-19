@@ -8,19 +8,22 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
   const [busy, setBusy] = useState(false)
   const [listError, setListError] = useState('')
   const [revokeError, setRevokeError] = useState<{ grantId: string; message: string } | null>(null)
-  const readGeneration = useRef(0)
+  const activeRead = useRef<AbortController | null>(null)
   const latestGrants = useRef<GrantView[] | null>(null)
 
   const load = useCallback(async () => {
-    const generation = ++readGeneration.current
+    activeRead.current?.abort()
+    const request = new AbortController()
+    activeRead.current = request
     setListError('')
     try {
       const response = await fetch(`${MCP_ORIGIN}/grants`, {
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: request.signal,
       })
       if (!response.ok) void response.body?.cancel().catch(() => {})
       const body = response.ok ? await response.json() : null
-      if (generation !== readGeneration.current) return
+      if (request.signal.aborted) return
       const parsed = parseGrantList(body)
       if (!parsed) {
         setListError('Could not load connected agents.')
@@ -31,19 +34,20 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
       setGrants(parsed)
       setRevokeError(previous => previous && parsed.some(grant => grant.id === previous.grantId) ? previous : null)
     } catch {
-      if (generation === readGeneration.current) setListError('Could not load connected agents.')
+      if (!request.signal.aborted) setListError('Could not load connected agents.')
     }
   }, [accessToken])
 
-  const currentLoad = useRef(load)
+  const currentLoad = useRef<typeof load | null>(null)
   useLayoutEffect(() => {
     currentLoad.current = load
+    return () => { currentLoad.current = null }
   }, [load])
 
   useEffect(() => {
-    const requests = readGeneration
+    const requests = activeRead
     void load()
-    return () => { ++requests.current }
+    return () => requests.current?.abort()
   }, [load])
 
   async function revoke(id: string) {
@@ -67,17 +71,16 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
       if (!response.ok) {
         reportFailure('Could not revoke that agent.')
         if ((response.status === 502 || response.status === 504) && latestGrants.current?.some(grant => grant.id === id)) {
-          void currentLoad.current()
+          void currentLoad.current?.()
         }
         return
       }
-      ++readGeneration.current
       setGrants(previous => previous?.filter(grant => grant.id !== id) ?? null)
-      void currentLoad.current()
+      void currentLoad.current?.()
     } catch {
       reportFailure('Could not reach the agent connector.')
       if (latestGrants.current?.some(grant => grant.id === id)) {
-        void currentLoad.current()
+        void currentLoad.current?.()
       }
     } finally {
       setBusy(false)

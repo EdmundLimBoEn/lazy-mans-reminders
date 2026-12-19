@@ -61,6 +61,7 @@ it.each([
     expect(fetchConsent).toHaveBeenCalledTimes(2)
     expect(fetchConsent).toHaveBeenLastCalledWith(`${MCP_ORIGIN}/consent?state=test-state`, {
       headers: { Authorization: 'Bearer test-token' },
+      signal: expect.any(AbortSignal),
     })
     expect(allow.disabled).toBe(result === 'expired')
     expect([...container.querySelectorAll('button')].some(button => button.textContent === 'Retry')).toBe(false)
