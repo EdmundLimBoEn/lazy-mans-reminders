@@ -1,3 +1,15 @@
+export function listenForConnectionRecovery(refresh: () => void) {
+  function onPageShow(event: PageTransitionEvent) {
+    if (event.persisted) refresh()
+  }
+  window.addEventListener('online', refresh)
+  window.addEventListener('pageshow', onPageShow)
+  return () => {
+    window.removeEventListener('online', refresh)
+    window.removeEventListener('pageshow', onPageShow)
+  }
+}
+
 // Keep one background read in flight and retain one refresh requested while it
 // runs: that read may have started before the connection recovered.
 export function connectionRefresh(load: () => Promise<void>, onError: (error: unknown) => void) {
@@ -24,7 +36,7 @@ export function connectionRefresh(load: () => Promise<void>, onError: (error: un
     else void run()
   }
 
-  window.addEventListener('online', refresh)
+  const stopListening = listenForConnectionRecovery(refresh)
   refresh()
   return {
     refresh,
@@ -33,7 +45,7 @@ export function connectionRefresh(load: () => Promise<void>, onError: (error: un
     },
     dispose() {
       disposed = true
-      window.removeEventListener('online', refresh)
+      stopListening()
     },
   }
 }

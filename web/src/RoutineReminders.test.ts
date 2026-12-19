@@ -130,7 +130,7 @@ it('reuses saved routine content while typing and refreshes it when routine data
     const view = await refresh([updated])
     expect(format).toHaveBeenCalledTimes(1)
     expect(format).toHaveBeenLastCalledWith(undefined, { timeZone: 'Europe/London' })
-    expect(format.mock.contexts[0].toISOString()).toBe(updated.next_run_at.replace('Z', '.000Z'))
+    expect(format.mock.contexts[0]).toEqual(new Date(updated.next_run_at))
     const paragraphs = view.tree.filter(node => node.type === 'p').map(node => node.props.children)
     expect(paragraphs).toContain('Updated routine')
     expect(paragraphs).toContain('Every 2 days at 08:30 · Europe/London')
@@ -1018,7 +1018,7 @@ it('refreshes the owner list after a primary-key-only deletion in another tab', 
   }
 })
 
-it.each(['SUBSCRIBED', 'online'])('recovers a failed read on %s and removes recovery listeners on cleanup', async trigger => {
+it.each(['SUBSCRIBED', 'online', 'pageshow'])('recovers a failed read on %s and removes recovery listeners on cleanup', async trigger => {
   const browser = new EventTarget()
   vi.stubGlobal('window', browser)
   let status: ((value: string) => void) | undefined
@@ -1044,11 +1044,13 @@ it.each(['SUBSCRIBED', 'online'])('recovers a failed read on %s and removes reco
   const failedCalls = db.from.mock.calls.length
   db.from.mockReturnValue({ select: () => ({ eq: () => ({ order: async () => ({ data: [{ ...routine, text: 'Recovered routine' }], error: null }) }) }) })
   if (trigger === 'online') browser.dispatchEvent(new Event('online'))
+  else if (trigger === 'pageshow') browser.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
   else status?.('SUBSCRIBED')
   await vi.waitFor(() => expect(db.from.mock.calls.length).toBeGreaterThan(failedCalls))
   await new Promise(resolve => setTimeout(resolve, 0))
   hooks.cursor = 0
   expect(nodes(RoutineReminders({ userId: 'user-1' })).some(node => node.props.children === 'Recovered routine')).toBe(true)
+  expect(render().text.value).toBe('Keep my draft')
   const recoveredCalls = db.from.mock.calls.length
   status?.('CHANNEL_ERROR')
   status?.('TIMED_OUT')
@@ -1060,6 +1062,7 @@ it.each(['SUBSCRIBED', 'online'])('recovers a failed read on %s and removes reco
   if (typeof cleanup === 'function') cleanup()
   const finalCalls = db.from.mock.calls.length
   browser.dispatchEvent(new Event('online'))
+  browser.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
   status?.('SUBSCRIBED')
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(db.from.mock.calls.length).toBe(finalCalls)
