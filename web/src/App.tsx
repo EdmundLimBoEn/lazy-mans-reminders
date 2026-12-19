@@ -257,7 +257,7 @@ export default function App() {
   const [path, navigate] = usePathname()
   const [session, setSession] = useState<Session | null>(null)
   const [ready, setReady] = useState(false)
-  const [authError, setAuthError] = useState('')
+  const [authError, setAuthError] = useState<{ message: string } | null>(null)
   const [manualAppleRevocationUserId, setManualAppleRevocationUserId] = useState<string | null>(null)
   const showManualAppleRevocation = manualAppleRevocationUserId &&
     (!session || session.user.id === manualAppleRevocationUserId)
@@ -287,12 +287,12 @@ export default function App() {
       try {
         const { data, error } = await supabase.auth.getSession()
         if (readRevision !== revision) return
-        setAuthError(error?.message ?? '')
+        setAuthError(error)
         setSession(data.session)
       } catch (caught) {
         if (readRevision !== revision) return
         setSession(null)
-        if (caught instanceof Error) setAuthError(caught.message)
+        setAuthError({ message: caught instanceof Error ? caught.message : '' })
       }
       setReady(true)
     }
@@ -311,7 +311,7 @@ export default function App() {
       // The initial read above also carries any error from session storage.
       if (event === 'INITIAL_SESSION') return
       ++revision
-      setAuthError('')
+      setAuthError(null)
       setSession(nextSession)
       setReady(true)
     })
@@ -342,7 +342,7 @@ export default function App() {
   }
 
   if (!ready) return <Splash label="Loading" />
-  if (authError) return renderStartError(navigate, authError)
+  if (authError) return renderStartError(navigate, authError.message)
   if (path === '/connect') {
     return session
       ? renderLazyRoute(<Connect key={session.user.id} session={session} onNavigate={navigate} />)
