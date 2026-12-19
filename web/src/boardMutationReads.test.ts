@@ -37,7 +37,7 @@ vi.mock('react', async (original) => ({
 type Props = {
   variant?: string; maxLength?: number; placeholder?: string; disabled?: boolean; value?: string; children?: ReactNode; session?: Session; 'aria-label'?: string; text?: string; id?: string
   ref?: (button: HTMLButtonElement | null) => void
-  onKeyDown?: (event: { key: string }) => void
+  onKeyDown?: (event: { key: string; nativeEvent: Pick<KeyboardEvent, 'isComposing' | 'keyCode'> }) => void
   onClick?: () => void
   onChange?: (event: { target: { value: string } }) => void
   onSubmit?: (event: { preventDefault(): void }) => void
@@ -1055,13 +1055,25 @@ function attachEditButtons() {
   return buttons
 }
 
+it.each([
+  { isComposing: true, keyCode: 27 },
+  { isComposing: false, keyCode: 229 },
+])('keeps the edit draft when Escape belongs to the input method ($keyCode)', nativeEvent => {
+  control('Edit "Original"').onClick!()
+  const label = 'Edit reminder: Original'
+  control(label).onChange!({ target: { value: '买牛奶' } })
+  control(label).onKeyDown!({ key: 'Escape', nativeEvent })
+  expect(render().find(node => node.props['aria-label'] === label)?.props.value).toBe('买牛奶')
+  expect(control('Save reminder').disabled).toBe(false)
+})
+
 it.each(['Escape', 'Cancel', 'Save'])('restores the originating Edit control after %s', async action => {
   stored.push({ ...original, id: 'other', text: 'Other', sort_order: 1 })
   await hooks.load!()
   for (const focus of attachEditButtons().values()) expect(focus).not.toHaveBeenCalled()
   control('Edit "Other"').onClick!()
   expect(attachEditButtons().has('Edit "Other"')).toBe(false)
-  if (action === 'Escape') control('Edit reminder: Other').onKeyDown!({ key: 'Escape' })
+  if (action === 'Escape') control('Edit reminder: Other').onKeyDown!({ key: 'Escape', nativeEvent: { isComposing: false, keyCode: 27 } })
   else if (action === 'Cancel') control('Cancel editing').onClick!()
   else {
     control('Edit reminder: Other').onChange!({ target: { value: 'Updated' } })
