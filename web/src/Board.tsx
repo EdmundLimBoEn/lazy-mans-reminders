@@ -3,6 +3,7 @@ import { DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, us
 import { SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { SortableReminder } from './components/SortableReminder'
 import { moveActiveReminder, persistReminderOrder } from './lib/reminderOrder'
+import { isReminderTextWithinLimit } from './lib/reminderText'
 import { connectionRefresh } from './lib/connectionRefresh'
 import type { Session } from '@supabase/supabase-js'
 import { ArrowDown, ArrowUp, Check, ChevronRight, Circle, CircleAlert, CircleCheck, Download, KeyRound, LogOut, Pencil, Plus, Smartphone, Trash2, X } from 'lucide-react'
@@ -21,10 +22,6 @@ import { AGENT_TOKEN_PLACEHOLDER, LMR_AGENT_TOKEN_VAR, MCP_URL, claudeMcpConfig,
 import { supabase } from './supabase'
 import { RoutineReminders } from './RoutineReminders'
 import { ThemeToggle } from './ThemeToggle'
-
-function isReminderTextWithinLimit(value: string): boolean {
-  return Array.from(value).length <= 500
-}
 
 type Reminder = {
   id: string

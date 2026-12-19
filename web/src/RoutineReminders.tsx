@@ -4,6 +4,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { supabase } from './supabase'
 import { localDate, routineSummary, weeklyStartDate, WEEKDAYS, type Routine } from './lib/routines'
+import { isReminderTextWithinLimit } from './lib/reminderText'
 
 type EditValues = Pick<Routine, 'text' | 'interval_days' | 'start_date' | 'local_time' | 'timezone'>
 
@@ -315,7 +316,11 @@ export function RoutineReminders({ userId }: { userId: string }) {
       createId.current = null
     }} className="grid gap-3 rounded-lg border p-4">
       <div className="grid gap-2"><Label htmlFor="routine-text">Reminder</Label>
-        <Input ref={reminderInputRef} id="routine-text" value={text} onChange={e => setText(e.target.value)} placeholder="Prepare Tuesday's uniform" maxLength={500} required /></div>
+        <Input ref={reminderInputRef} id="routine-text" value={text} onChange={e => {
+          // A rejected paste must not reset the form's create ID for a retry.
+          if (!isReminderTextWithinLimit(e.target.value)) return e.stopPropagation()
+          setText(e.target.value)
+        }} placeholder="Prepare Tuesday's uniform" required /></div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="grid gap-2"><Label htmlFor="routine-repeat">Repeat</Label>
           <select id="routine-repeat" className={selectClass} value={cadence} onChange={e => { setCadence(e.target.value === 'weekly' ? 'weekly' : 'days'); setRetainWeeklyStart(false) }}>
