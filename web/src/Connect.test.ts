@@ -77,3 +77,45 @@ it.each([
     vi.unstubAllGlobals()
   }
 })
+
+it.each([429, 503, 200])('recovers when the %i consent response stops before the body finishes', async status => {
+  const session = { access_token: 'fixture', user: { email: 'test@example.com' } } as Session
+  let cancelled = false
+  const stream = new ReadableStream({
+    start(controller) {
+      if (status === 200) controller.error(new TypeError('Connection lost'))
+    },
+    cancel() { cancelled = true },
+  })
+  const fetchConsent = vi.fn()
+    .mockResolvedValueOnce(new Response(stream, { status, headers: { 'Retry-After': '2' } }))
+    .mockResolvedValueOnce(Response.json({ error: 'expired_state' }, { status: 400 }))
+  vi.stubGlobal('fetch', fetchConsent)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  window.history.replaceState({}, '', '/connect?state=fixture')
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(createElement(Connect, { session, onNavigate: vi.fn() })))
+    const allow = container.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const retry = [...container.querySelectorAll('button')].find(button => button.textContent === 'Retry')
+    expect(allow.disabled).toBe(true)
+    expect(retry).toBeDefined()
+    if (status !== 200) expect(cancelled).toBe(true)
+    if (status === 429) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_999) })
+      expect(retry!.disabled).toBe(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    }
+    expect(retry!.disabled).toBe(false)
+    await act(async () => { retry!.click() })
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('expired')
+    expect(allow.disabled).toBe(true)
+  } finally {
+    await act(() => root.unmount())
+    window.history.replaceState({}, '', '/')
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})

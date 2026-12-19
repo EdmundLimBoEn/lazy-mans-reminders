@@ -84,14 +84,19 @@ it.each(['populated', 'empty', 'http error', 'invalid body', 'rejection'])('gate
     ? 'Could not load connected agents.' : undefined)
 })
 
-it('retries a failed initial list request without revoking any agent', async () => {
+it.each(['offline', 'stalled error body'])('retries a failed initial list request without revoking any agent (%s)', async failure => {
   hooks.states = []
   fetchMock.mockClear()
-  fetchMock.mockRejectedValueOnce(new Error('Offline'))
+  let cancelled = false
+  if (failure === 'offline') fetchMock.mockRejectedValueOnce(new Error('Offline'))
+  else fetchMock.mockResolvedValueOnce(new Response(new ReadableStream({
+    cancel() { cancelled = true },
+  }), { status: 502 }))
   render()
   hooks.effect!()
 
   await vi.waitFor(() => expect(error()).toBe('Could not load connected agents.'))
+  if (failure === 'stalled error body') expect(cancelled).toBe(true)
   expect(names()).toEqual([])
   const retry = render().find(node => node.props.children === 'Retry')
   expect(retry?.props.onClick).toBeDefined()

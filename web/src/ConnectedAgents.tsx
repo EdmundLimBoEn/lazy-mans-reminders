@@ -18,10 +18,11 @@ export function ConnectedAgents({ accessToken }: { accessToken: string }) {
       const response = await fetch(`${MCP_ORIGIN}/grants`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       })
-      const body = await response.json().catch(() => null)
+      if (!response.ok) void response.body?.cancel().catch(() => {})
+      const body = response.ok ? await response.json() : null
       if (generation !== readGeneration.current) return
       const parsed = parseGrantList(body)
-      if (!response.ok || !parsed) {
+      if (!parsed) {
         setListError('Could not load connected agents.')
         return
       }
