@@ -74,7 +74,7 @@ let stored: Row[]
 let rowCap: number
 let reads: ReturnType<typeof deferred<Result>>[]
 type PrefsResult = { data: { max_lines: number } | null; error: null } | { data: null; error: { message: string } }
-let prefsReads: ReturnType<typeof deferred<PrefsResult>>[]
+let prefsReads: { promise: Promise<PrefsResult> }[]
 let write: ReturnType<typeof deferred<{ data?: Row; error: { message: string; details?: string } | null }>>
 
 beforeEach(async () => {
