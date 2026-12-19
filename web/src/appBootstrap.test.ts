@@ -94,6 +94,29 @@ it.each([
 })
 
 it.each([
+  ['an empty Error', () => auth.getSession.mockRejectedValueOnce(new Error())],
+  ['a non-Error rejection', () => auth.getSession.mockRejectedValueOnce({ message: 'Internal detail' })],
+  ['a missing reason', () => auth.getSession.mockRejectedValueOnce(undefined)],
+  ['a blank SDK error', () => auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: { message: '' } })],
+] as const)('offers recovery after %s until a successful session read', async (_name, fail) => {
+  fail()
+  auth.getSession.mockResolvedValue({ data: { session: null }, error: null })
+  start()
+  await Promise.resolve()
+  const failed = render()
+  expect(failed.some(node => node.props.role === 'alert')).toBe(true)
+  expect(failed.some(node => node.props.children === 'Try again')).toBe(true)
+  expect(failed.some(node => node.props.children === 'Internal detail')).toBe(false)
+  expect(failed.some(node => node.type === SignIn)).toBe(false)
+
+  document.dispatchEvent(new Event('visibilitychange'))
+  await Promise.resolve()
+  const recovered = render()
+  expect(recovered.some(node => node.props.role === 'alert')).toBe(false)
+  expect(recovered.some(node => node.type === SignIn)).toBe(true)
+})
+
+it.each([
   ['#agent-access-heading', 1],
   ['#account-heading', 1],
   ['', 0],
