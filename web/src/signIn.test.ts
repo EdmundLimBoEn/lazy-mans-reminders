@@ -75,3 +75,36 @@ it('enables the sign-in button after signInWithOtp rejects', async () => {
     expect(submit?.props.disabled).toBe(false)
   })
 })
+
+for (const method of ['email', 'Apple', 'Google']) {
+  it.each([
+    { name: 'blank response', error: { message: '  ' }, rejected: false, expected: 'Could not finish sign-in' },
+    { name: 'empty exception', error: new Error(), rejected: true, expected: 'Could not finish sign-in' },
+    { name: 'unknown rejection', error: 'internal detail', rejected: true, expected: 'Could not finish sign-in' },
+    { name: 'provider message', error: { message: 'Offline' }, rejected: false, expected: 'Offline' },
+  ])(`shows a recoverable ${method} sign-in error for a $name`, async ({ error, rejected, expected }) => {
+    const request = method === 'email' ? auth.signInWithOtp : auth.signInWithOAuth
+    if (rejected) request.mockRejectedValueOnce(error)
+    else request.mockResolvedValueOnce({ error })
+    setEmail('you@example.com')
+    const sendLink = () => render().find(node => node.props.onSubmit)!.props.onSubmit!({ preventDefault() {} } as FormEvent)
+    if (method === 'email') await sendLink()
+    else {
+      const button = render().find(({ props }) =>
+        props.onClick && Array.isArray(props.children) && props.children.includes(`Continue with ${method}`))
+      button!.props.onClick!()
+    }
+    await vi.waitFor(() => {
+      const view = render()
+      const message = view.find(node => node.props.role === 'alert')?.props.children
+      expect(message).toBe(expected)
+      expect(view.some(node => node.props.disabled)).toBe(false)
+    })
+
+    auth.signInWithOtp.mockResolvedValueOnce({ error: null })
+    await sendLink()
+    const retried = render()
+    expect(retried.some(node => node.props.role === 'alert')).toBe(false)
+    expect(retried.some(node => node.props.children === 'Check your inbox')).toBe(true)
+  })
+}

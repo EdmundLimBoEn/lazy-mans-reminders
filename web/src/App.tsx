@@ -91,6 +91,10 @@ export function SignIn({
   const [oauthLoading, setOauthLoading] = useState<'apple' | 'google' | null>(null)
   const [error, setError] = useState('')
 
+  function showSignInError(message: unknown) {
+    setError(typeof message === 'string' && message.trim() ? message : 'Could not finish sign-in')
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault()
     const normalizedEmail = email.trim().toLowerCase()
@@ -103,13 +107,13 @@ export function SignIn({
         email: normalizedEmail,
         options: { emailRedirectTo: authCallbackUrl() },
       })
-      if (authError) setError(authError.message)
+      if (authError) showSignInError(authError.message)
       else {
         setEmail(normalizedEmail)
         setSent(true)
       }
     } catch (caught) {
-      if (caught instanceof Error) setError(caught.message)
+      showSignInError(caught instanceof Error ? caught.message : undefined)
     } finally {
       setLoading(false)
     }
@@ -130,9 +134,9 @@ export function SignIn({
           scopes: provider === 'apple' ? 'name email' : undefined,
         },
       })
-      if (authError) setError(authError.message)
+      if (authError) showSignInError(authError.message)
     } catch (caught) {
-      if (caught instanceof Error) setError(caught.message)
+      showSignInError(caught instanceof Error ? caught.message : undefined)
     } finally {
       setOauthLoading(null)
     }
