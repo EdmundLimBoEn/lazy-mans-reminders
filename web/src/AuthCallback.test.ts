@@ -98,8 +98,10 @@ it.each([
 
 it.each([
   ['/', 'Sign-in code expired', 'Sign-in code expired'],
+  ['/', '', 'Could not finish sign-in'],
+  ['/connect?state=consent', '   ', 'Could not finish sign-in'],
   ['/connect?state=consent', 'Invalid flow state', 'Invalid flow state Start sign-in again so this callback gets a fresh verification code.'],
-])('shows an exchange failure despite an unrelated session, returning to %s', async (returnTo, message, expected) => {
+])('shows an exchange failure despite an unrelated session, returning to %s (%j)', async (returnTo, message, expected) => {
   auth.exchangeCodeForSession.mockResolvedValue({ error: { message } })
   callback(`/auth/callback?code=account-b&return_to=${encodeURIComponent(returnTo)}`)
   await vi.waitFor(() => expectError(expected, returnTo))

@@ -56,15 +56,7 @@ export function AuthCallback({ onNavigate }: { onNavigate: (path: string) => voi
           code,
           flowId ? { flowId } : undefined,
         )
-        if (exchangeError) {
-          setError(
-            isFlowStateError(exchangeError.message)
-              ? `${exchangeError.message} Start sign-in again so this callback gets a fresh verification code.`
-              : exchangeError.message,
-          )
-          setRetryHref(returnTo)
-          return
-        }
+        if (exchangeError) throw exchangeError
         // Full navigation keeps /connect?state=…; client navigate() would drop the query.
         window.location.replace(returnTo)
       } catch (caught) {
