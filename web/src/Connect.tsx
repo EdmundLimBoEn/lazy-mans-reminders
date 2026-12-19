@@ -45,10 +45,12 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
 
   useEffect(() => {
     if (!state) return
+    const request = new AbortController()
     let cancelled = false
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     const retry = () => setAttempt(value => value + 1)
     function retryableFailure(response?: Response) {
+      void response?.body?.cancel().catch(() => {})
       setPhase('retryable')
       if (response?.status === 429) {
         const header = response.headers.get('Retry-After')
@@ -74,13 +76,18 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
       try {
         const response = await fetch(`${MCP_ORIGIN}/consent?state=${encodeURIComponent(state)}`, {
           headers: { Authorization: `Bearer ${session.access_token}` },
+          signal: request.signal,
         })
-        const body = await response.json().catch(() => null) as { error?: string } | null
         if (cancelled) return
         if (response.status === 503 || response.status === 429) {
           retryableFailure(response)
           return
         }
+        const body = await response.json().catch((error: unknown) => {
+          if (response.ok && !(error instanceof SyntaxError)) throw error
+          return null
+        }) as { error?: string } | null
+        if (cancelled) return
         const parsed = parseConsentSummary(body)
         if (!response.ok || !consentCanApprove(parsed)) {
           setSummary(parsed)
@@ -97,6 +104,7 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
     void loadConsent()
     return () => {
       cancelled = true
+      request.abort()
       clearTimeout(retryTimer)
       window.removeEventListener('online', retry)
     }
