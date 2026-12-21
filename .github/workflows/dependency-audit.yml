@@ -1,0 +1,32 @@
+name: Dependency audit
+
+on:
+  pull_request:
+    paths: &audit-paths
+      - 'web/package.json'
+      - 'web/package-lock.json'
+      - 'mcp/package.json'
+      - 'mcp/package-lock.json'
+      - 'scripts/check_npm_audit.py'
+      - '.github/workflows/dependency-audit.yml'
+  push:
+    branches: [main, dev]
+    paths: *audit-paths
+  schedule:
+    - cron: '0 1 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python3 scripts/check_npm_audit.py
