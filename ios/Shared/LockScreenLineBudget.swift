@@ -1,5 +1,7 @@
 import Foundation
+#if os(iOS)
 import UIKit
+#endif
 
 /// Measures how many compact reminder lines fit in the Lock Screen Live Activity
 /// glass on this phone, caches the result in the App Group, and syncs to Supabase
@@ -17,6 +19,7 @@ enum LockScreenLineBudget {
 
     /// Last measured (or fallback) line budget for this device.
     static var cachedMaxLines: Int {
+#if os(iOS)
         guard
             let defaults = UserDefaults(suiteName: AppConfig.appGroupID),
             let value = defaults.object(forKey: cacheKey) as? Int,
@@ -25,8 +28,13 @@ enum LockScreenLineBudget {
             return fallbackMaxLines
         }
         return min(value, maxLinesCap)
+#else
+        // Mac uses the server cap and leaves phone-derived preferences alone.
+        return maxLinesCap
+#endif
     }
 
+#if os(iOS)
     /// Pure geometry → line count (unit-testable).
     static func computeMaxLines(
         screenHeight: CGFloat,
@@ -54,6 +62,16 @@ enum LockScreenLineBudget {
         return min(count, max(1, Int(available / (max(baseHeight, ceil(lineHeight)) + lineSpacing))))
     }
 
+    static func textBudget(lineHeight: CGFloat, baseLimit: Int = cachedMaxLines) -> ReminderTextBudget {
+        let baseHeight = ceil(UIFont.systemFont(ofSize: pointSize, weight: .semibold).lineHeight)
+        let count = max(minLines, min(maxLinesCap, baseLimit))
+        return ReminderTextBudget(
+            contentHeight: CGFloat(count) * (baseHeight + lineSpacing) - lineSpacing,
+            lineHeight: max(baseHeight, lineHeight), spacing: lineSpacing,
+            minimumLines: min(2, count)
+        )
+    }
+
     /// Recompute from the current screen, write App Group cache, return the value.
     @discardableResult
     static func refreshLocalCache(
@@ -65,6 +83,7 @@ enum LockScreenLineBudget {
         }
         return lines
     }
+#endif
 }
 
 enum LockScreenMarqueePolicy {

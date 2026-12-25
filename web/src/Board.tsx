@@ -14,13 +14,17 @@ import { Label } from '@/components/ui/label'
 import { SiteHeader } from '@/components/SiteHeader'
 import { cn } from '@/lib/utils'
 import { accountExportFilename, buildAccountExport, serializeAccountExport, type AccountExportAgentKey, type AccountExportReminder } from './lib/accountExport'
-import { nextSortOrder, sortReminders, isAtCapacity, effectiveMaximum, POST_IT_HINT, DEFAULT_LOCK_SCREEN_MAX_LINES } from './lib/reminders'
+import { reminderErrorMessage, sortReminders, isAtCapacity, effectiveMaximum, POST_IT_HINT, DEFAULT_LOCK_SCREEN_MAX_LINES } from './lib/reminders'
 import { ConnectedAgents } from './ConnectedAgents'
 import { LegalFooterLinks } from './legalFooter'
 import { AGENT_TOKEN_PLACEHOLDER, LMR_AGENT_TOKEN_VAR, MCP_URL, claudeMcpConfig, cursorMcpConfig, grokConnectorConfig, lmrAgentTokenHeaderTemplate } from './mcp'
 import { supabase } from './supabase'
 import { RoutineReminders } from './RoutineReminders'
 import { ThemeToggle } from './ThemeToggle'
+
+function isReminderTextWithinLimit(value: string): boolean {
+  return Array.from(value).length <= 500
+}
 
 type Reminder = {
   id: string
@@ -33,6 +37,8 @@ type Reminder = {
 
 type ReminderChanges = Pick<Reminder, 'is_done' | 'sort_order' | 'text'>
 
+type DeletedAccount = { kind: 'notice-pending'; manualAppleRevocation: boolean } | { kind: 'notice-shown' }
+
 export default function Board({ session, onNavigate, onAccountDeleted }: {
   session: Session
   onNavigate: (path: string) => void
@@ -44,20 +50,33 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   const [editText, setEditText] = useState('')
   const editFocusId = useRef<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [hasLoadedReminders, setHasLoadedReminders] = useState(false)
+  const [readError, setReadError] = useState('')
+  const [prefsReadError, setPrefsReadError] = useState('')
+  const [actionError, setActionError] = useState<{ message: string; draftId?: string } | null>(null)
+  const error = readError || prefsReadError || actionError?.message || ''
+  function setError(message: string, draftId?: string) {
+    setActionError(message ? { message, draftId } : null)
+  }
   const [adding, setAdding] = useState(false)
   const [reordering, setReordering] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const deleteButtonRef = useRef<HTMLButtonElement>(null)
   const [deletingAccount, setDeletingAccount] = useState(false)
+  const [deletionError, setDeletionError] = useState('')
+  const [deletedAccount, setDeletedAccount] = useState<DeletedAccount | null>(null)
+  const [signOutFailed, setSignOutFailed] = useState(false)
+  const accountDeleted = deletedAccount !== null
   const [exporting, setExporting] = useState(false)
   const exportGeneration = useRef(0)
   const [maxLines, setMaxLines] = useState(DEFAULT_LOCK_SCREEN_MAX_LINES)
-  const prefsRevision = useRef(0)
+  const prefsRead = useRef<{ running: boolean; pending: number | null; revision: number }>({ running: false, pending: null, revision: 0 })
   const loadSequence = useRef(0)
+  const appliedRead = useRef(0)
   const cleanupRef = useRef({ pending: false, nextAttemptAt: 0 })
   const reorderingRef = useRef(false)
   const addingRef = useRef(false)
+  const submittedDraft = useRef<{ id: string; text: string } | null>(null)
   const deferredRefreshRef = useRef<(() => void) | null>(null)
   const pendingMutationsRef = useRef(new Set<string>())
   const [pendingMutations, setPendingMutations] = useState(new Set<string>())
@@ -85,7 +104,10 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
   useEffect(() => {
     if (!confirmDelete) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !deletingAccount) setConfirmDelete(null)
+      if (event.key === 'Escape' && !deletingAccount) {
+        setConfirmDelete(null)
+        setDeletionError('')
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -112,40 +134,84 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       })()
     }
 
-    const revision = prefsRevision.current
-    const [{ data, error: fetchError }, prefsResult] = await Promise.all([
-      supabase
-        .from('reminders')
-        .select('id, user_id, text, sort_order, is_done, created_at')
-        .eq('user_id', session.user.id)
-        .order('is_done')
-        .order('sort_order')
-        .order('created_at'),
-      supabase
-        .from('lock_screen_prefs')
-        .select('max_lines')
-        .eq('user_id', session.user.id)
-        .maybeSingle(),
-    ])
-    if (sequence !== loadSequence.current) return
-    if (fetchError) setError(fetchError.message)
-    else {
-      const refreshed = data ?? []
+    const preferences = prefsRead.current
+    preferences.pending = sequence
+    setPrefsReadError('')
+    if (!preferences.running) {
+      preferences.running = true
+      void (async () => {
+        while (preferences.pending !== null) {
+          const prefSequence = preferences.pending
+          preferences.pending = null
+          const revision = preferences.revision
+          try {
+            const prefsResult = await supabase
+              .from('lock_screen_prefs')
+              .select('max_lines')
+              .eq('user_id', session.user.id)
+              .maybeSingle()
+            if (prefSequence !== loadSequence.current || revision !== preferences.revision) continue
+            if (prefsResult.error) throw prefsResult.error
+            const synced = prefsResult.data?.max_lines
+            if (prefsResult.data === null) {
+              setMaxLines(DEFAULT_LOCK_SCREEN_MAX_LINES)
+            } else if (typeof synced === 'number' && synced >= 1) {
+              setMaxLines(effectiveMaximum(synced))
+            }
+          } catch (error) {
+            if (prefSequence === loadSequence.current && revision === preferences.revision) {
+              setPrefsReadError(agentKeyErrorMessage(error))
+            }
+          }
+        }
+        preferences.running = false
+      })()
+    }
+
+    try {
+      const refreshed: Reminder[] = []
+      let lastId: string | undefined
+      while (true) {
+        let query = supabase
+          .from('reminders')
+          .select('id, user_id, text, sort_order, is_done, created_at')
+          .eq('user_id', session.user.id)
+          .order('id')
+          .limit(1000)
+        if (lastId !== undefined) query = query.gt('id', lastId)
+        const { data, error: fetchError } = await query
+        if (sequence !== loadSequence.current) return
+        if (fetchError) throw fetchError
+        // The API may return fewer rows than requested; only an empty page ends the read.
+        if (!data?.length) break
+        refreshed.push(...data)
+        lastId = data[data.length - 1].id
+      }
+      setReadError('')
+      appliedRead.current = sequence
       setReminders(refreshed)
+      setHasLoadedReminders(true)
+      if (submittedDraft.current && refreshed.some(item => item.id === submittedDraft.current?.id)) {
+        const draftId = submittedDraft.current.id
+        submittedDraft.current = null
+        setText('')
+        setActionError(current => current?.draftId === draftId ? null : current)
+      }
       setEditingId(current => refreshed.some(item => item.id === current) ? current : null)
+    } catch (error) {
+      if (sequence === loadSequence.current) setReadError(agentKeyErrorMessage(error))
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false)
     }
-    const synced = prefsResult.data?.max_lines
-    if (revision === prefsRevision.current && typeof synced === 'number' && synced >= 1) {
-      setMaxLines(effectiveMaximum(synced))
-    }
-    setLoading(false)
   }, [session.user.id])
 
   useEffect(() => {
+    if (accountDeleted) return
+    const preferences = prefsRead.current
     const recovery = connectionRefresh(async () => {
       if (reorderingRef.current) deferredRefreshRef.current = () => recovery.refresh()
       else await load()
-    }, error => { if (error instanceof Error) setError(error.message) })
+    }, error => { if (error instanceof Error) setReadError(error.message) })
     let reloadTimer: number | undefined
     const channel = supabase
       .channel(`reminders:${session.user.id}`)
@@ -157,8 +223,9 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
             deferredRefreshRef.current = recovery.refresh
             return
           }
-          window.clearTimeout(reloadTimer)
+          if (reloadTimer !== undefined) return
           reloadTimer = window.setTimeout(() => {
+            reloadTimer = undefined
             recovery.refresh()
           }, 100)
         },
@@ -166,21 +233,29 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'lock_screen_prefs', filter: `user_id=eq.${session.user.id}` },
-        ({ new: prefs }) => {
+        ({ eventType, new: prefs }) => {
+          if (eventType === 'DELETE') {
+            ++preferences.revision
+            recovery.refresh()
+            return
+          }
           if (!('user_id' in prefs) || !('max_lines' in prefs)) return
           if (prefs.user_id !== session.user.id || typeof prefs.max_lines !== 'number' || prefs.max_lines < 1) return
-          ++prefsRevision.current
+          ++preferences.revision
           setMaxLines(effectiveMaximum(prefs.max_lines))
+          setPrefsReadError('')
         },
       )
       .subscribe(recovery.onStatus)
     return () => {
       recovery.dispose()
+      preferences.pending = null
+      ++preferences.revision
       deferredRefreshRef.current = null
       window.clearTimeout(reloadTimer)
       void supabase.removeChannel(channel)
     }
-  }, [load, session.user.id])
+  }, [accountDeleted, load, session.user.id])
 
   async function add(event: FormEvent) {
     event.preventDefault()
@@ -193,18 +268,34 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     addingRef.current = true
     ++loadSequence.current
     setAdding(true)
-    setText('')
     setError('')
+    const draft = submittedDraft.current?.text === value
+      ? submittedDraft.current
+      : { id: crypto.randomUUID(), text: value }
+    submittedDraft.current = draft
     try {
-      const nextOrder = nextSortOrder(reminders)
-      const { error: insertError } = await supabase
-        .from('reminders')
-        .insert({ text: value, user_id: session.user.id, sort_order: nextOrder })
-      if (insertError) {
-        setText(value)
-        setError(insertError.message)
+      try {
+        const { data: inserted, error: insertError } = await supabase
+          .from('reminders')
+          .insert({ id: draft.id, text: value, user_id: session.user.id, sort_order: null })
+          .select('id, user_id, text, sort_order, is_done, created_at')
+          .single()
+        if (submittedDraft.current === draft) {
+          if (insertError) setError(reminderErrorMessage(insertError), draft.id)
+          else {
+            setReminders(items => [...items.filter(item => item.id !== inserted.id), inserted])
+            submittedDraft.current = null
+            setText('')
+          }
+        }
+      } catch (error) {
+        if (submittedDraft.current === draft) setError(agentKeyErrorMessage(error), draft.id)
       }
+      // A committed insert can report failure, including a duplicate key on retry.
+      // Only a successful acknowledgement or a read of its ID consumes the draft.
       await load()
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
     } finally {
       addingRef.current = false
       setAdding(false)
@@ -222,21 +313,32 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
       ++loadSequence.current
       setError('')
       setReminders((items) => items.map((item) => item.id === id ? optimistic : item))
-      const { error: updateError } = await (changes.is_done === false
-        ? supabase.rpc('reopen_reminder', {
-          p_user_id: session.user.id, p_reminder_id: id, p_text: changes.text ?? null,
-        })
-        : supabase.from('reminders').update(changes).eq('id', id).eq('user_id', session.user.id))
-        .select('id')
-        .single()
-      if (updateError) {
+      let failure: string | null = null
+      try {
+        const { error: updateError } = await (changes.is_done === false
+          ? supabase.rpc('reopen_reminder', {
+            p_user_id: session.user.id, p_reminder_id: id, p_text: changes.text ?? null,
+          })
+          : supabase.from('reminders').update(changes).eq('id', id).eq('user_id', session.user.id))
+          .select('id')
+          .single()
+        if (updateError) failure = reminderErrorMessage(updateError)
+      } catch (error) {
+        failure = agentKeyErrorMessage(error)
+      }
+      if (failure !== null) {
         // Restore only our optimistic row; preserve any newer state from a read.
         setReminders((items) => items.map((item) => item === optimistic ? previous : item))
-        setError(updateError.message)
+        setError(failure)
+      } else {
+        setReminders((items) => items.map((item) => item.id === id ? { ...item, ...changes } : item))
       }
-      // Invalidate reads started during the write and reconcile acknowledged state.
+      // Invalidate reads started during the write and reconcile even if its acknowledgement was lost.
       await load()
-      return !updateError
+      return failure === null
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
+      return false
     } finally {
       pendingMutationsRef.current.delete(id)
       setPendingMutations(new Set(pendingMutationsRef.current))
@@ -252,19 +354,31 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     try {
       ++loadSequence.current
       setError('')
+      const previousRead = appliedRead.current
       setReminders((items) => items.filter((item) => item.id !== id))
-      const { error: deleteError } = await supabase
-        .from('reminders')
-        .delete()
-        .eq('id', id)
-        .eq('user_id', session.user.id)
-      if (deleteError) {
-        // The per-row guard remains held through rollback and reconciliation.
-        setReminders((items) => items.some((item) => item.id === id) ? items : [...items, previous])
-        setError(deleteError.message)
+      let failure: string | null = null
+      try {
+        const { error: deleteError } = await supabase
+          .from('reminders')
+          .delete()
+          .eq('id', id)
+          .eq('user_id', session.user.id)
+        if (deleteError) failure = deleteError.message
+      } catch (error) {
+        failure = agentKeyErrorMessage(error)
+      }
+      if (failure !== null) {
+        // A newer successful read may already confirm that the row is absent.
+        setReminders((items) => appliedRead.current !== previousRead || items.some((item) => item.id === id) ? items : [...items, previous])
+        setError(failure)
+      } else {
+        setReminders((items) => items.filter((item) => item.id !== id))
       }
       await load()
-      return !deleteError
+      return failure === null
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
+      return false
     } finally {
       pendingMutationsRef.current.delete(id)
       setPendingMutations(new Set(pendingMutationsRef.current))
@@ -317,8 +431,12 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
 
   async function signOut() {
     setError('')
-    const { error: signOutError } = await supabase.auth.signOut()
-    if (signOutError) setError(signOutError.message)
+    try {
+      const { error: signOutError } = await supabase.auth.signOut()
+      if (signOutError) setError(signOutError.message)
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
+    }
   }
 
   async function downloadMyData() {
@@ -326,138 +444,206 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
     const generation = exportGeneration.current
     setExporting(true)
     setError('')
-    const [{ data: reminderRows, error: reminderError }, { data: prefs, error: prefsError }, { data: keys, error: keyError }, { data: routines, error: routineError }] =
-      await Promise.all([
-        (async () => {
-          const rows: AccountExportReminder[] = []
-          const pageSize = 1000
-          let lastId: string | undefined
-          while (true) {
-            let query = supabase
-              .from('reminders')
-              .select('id, text, sort_order, is_done, created_at')
-              .eq('user_id', session.user.id)
-              .order('id', { ascending: true })
-              .limit(pageSize)
-            // A deletion in an earlier page must not shift the next page past an unread row.
-            if (lastId !== undefined) query = query.gt('id', lastId)
-            const { data, error } = await query
-            if (generation !== exportGeneration.current) return { data: null, error: null }
-            if (error) return { data: null, error }
-            if (!data?.length) return { data: rows, error: null }
-            rows.push(...data)
-            lastId = data[data.length - 1].id
-            // Continue until empty: the API may cap pages below pageSize.
-          }
-        })(),
-        supabase
-          .from('lock_screen_prefs')
-          .select('max_lines')
-          .eq('user_id', session.user.id)
-          .maybeSingle(),
-        supabase
-          .from('agent_token_clients')
-          .select('id, name, created_at, last_used_at')
-          .eq('user_id', session.user.id)
-          .is('revoked_at', null),
-        supabase.from('routine_reminders').select('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at').eq('user_id', session.user.id),
-      ])
-    if (generation !== exportGeneration.current) return
-    if (reminderError || prefsError || keyError || routineError) {
-      setError(reminderError?.message ?? prefsError?.message ?? keyError?.message ?? routineError?.message ?? 'Could not export your data.')
-      setExporting(false)
-      return
+    let pendingUrl: string | undefined
+    try {
+      const [{ data: reminderRows, error: reminderError }, { data: prefs, error: prefsError }, { data: keys, error: keyError }, { data: routines, error: routineError }] =
+        await Promise.all([
+          (async () => {
+            const rows: AccountExportReminder[] = []
+            const pageSize = 1000
+            let lastId: string | undefined
+            while (true) {
+              let query = supabase
+                .from('reminders')
+                .select('id, text, sort_order, is_done, created_at')
+                .eq('user_id', session.user.id)
+                .order('id', { ascending: true })
+                .limit(pageSize)
+              // A deletion in an earlier page must not shift the next page past an unread row.
+              if (lastId !== undefined) query = query.gt('id', lastId)
+              const { data, error } = await query
+              if (generation !== exportGeneration.current) return { data: null, error: null }
+              if (error) return { data: null, error }
+              if (!data?.length) return { data: rows, error: null }
+              rows.push(...data)
+              lastId = data[data.length - 1].id
+              // Continue until empty: the API may cap pages below pageSize.
+            }
+          })(),
+          supabase
+            .from('lock_screen_prefs')
+            .select('max_lines')
+            .eq('user_id', session.user.id)
+            .maybeSingle(),
+          supabase
+            .from('agent_token_clients')
+            .select('id, name, created_at, last_used_at')
+            .eq('user_id', session.user.id)
+            .is('revoked_at', null),
+          supabase.from('routine_reminders').select('id,text,interval_days,start_date,local_time,timezone,enabled,next_run_at').eq('user_id', session.user.id),
+        ])
+      if (generation !== exportGeneration.current) return
+      if (reminderError || prefsError || keyError || routineError) {
+        setError(reminderError?.message ?? prefsError?.message ?? keyError?.message ?? routineError?.message ?? 'Could not export your data.')
+        return
+      }
+      const payload = buildAccountExport({
+        email: session.user.email ?? null,
+        userId: session.user.id,
+        maxLines: prefs === null ? DEFAULT_LOCK_SCREEN_MAX_LINES : typeof prefs?.max_lines === 'number' ? prefs.max_lines : maxLines,
+        reminders: (reminderRows ?? []) as AccountExportReminder[],
+        routines: routines ?? [],
+        agentKeys: (keys ?? []) as AccountExportAgentKey[],
+      })
+      const blob = new Blob([serializeAccountExport(payload)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      pendingUrl = url
+      const link = document.createElement('a')
+      link.href = url
+      link.download = accountExportFilename()
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+      pendingUrl = undefined
+    } catch (error) {
+      if (generation === exportGeneration.current) {
+        setError(error instanceof Error ? error.message : 'Could not export your data.')
+      }
+    } finally {
+      if (generation === exportGeneration.current) setExporting(false)
+      if (pendingUrl !== undefined) URL.revokeObjectURL(pendingUrl)
     }
-    const payload = buildAccountExport({
-      email: session.user.email ?? null,
-      userId: session.user.id,
-      maxLines: typeof prefs?.max_lines === 'number' ? prefs.max_lines : maxLines,
-      reminders: (reminderRows ?? []) as AccountExportReminder[],
-      routines: routines ?? [],
-      agentKeys: (keys ?? []) as AccountExportAgentKey[],
-    })
-    const blob = new Blob([serializeAccountExport(payload)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = accountExportFilename()
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 0)
-    setExporting(false)
+  }
+
+  async function finishDeletedAccountSignOut(acknowledgement: DeletedAccount) {
+    if (deletingAccount) return
+    setDeletingAccount(true)
+    setSignOutFailed(false)
+    try {
+      // Another tab may have replaced the account while deletion was pending.
+      const { data: latest, error: sessionError } = await supabase.auth.getSession()
+      if (sessionError) throw sessionError
+      if (latest.session?.user.id !== session.user.id) return
+      if (acknowledgement.kind === 'notice-pending') {
+        onAccountDeleted(acknowledgement.manualAppleRevocation)
+        setDeletedAccount({ kind: 'notice-shown' })
+      }
+      const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' })
+      if (signOutError) throw signOutError
+    } catch {
+      setSignOutFailed(true)
+    } finally {
+      setDeletingAccount(false)
+    }
+  }
+
+  function dismissDeleteConfirmation() {
+    if (deletingAccount) return
+    setConfirmDelete(null)
+    setDeletionError('')
   }
 
   async function deleteAccount() {
-    if (!confirmDelete) return
+    if (!confirmDelete || deletedAccount || deletingAccount) return
     const expectedUserId = confirmDelete
     setDeletingAccount(true)
     setError('')
+    setDeletionError('')
+    let manualAppleRevocation: boolean
     try {
       const { data: current, error: sessionError } = await supabase.auth.getSession()
-      if (sessionError || current.session?.user.id !== expectedUserId) {
+      if (sessionError) {
+        setDeletionError('Could not verify your signed-in account. Please try again.')
+        setDeletingAccount(false)
+        return
+      }
+      if (current.session?.user.id !== expectedUserId) {
         setError('Your signed-in account changed. Please reopen account deletion and try again.')
         setConfirmDelete(null)
         setDeletingAccount(false)
         return
       }
+      // Hosted Supabase OAuth consumes Apple's code. Our callback code is a
+      // Supabase PKCE code, not a fresh Apple code; keep the manual fallback.
       const { data, error: invokeError } = await supabase.functions.invoke('delete-account', {
         method: 'POST',
         body: { expectedUserId },
       })
-      // Another tab may have replaced the account while deletion was pending.
-      const { data: latest, error: latestSessionError } = await supabase.auth.getSession()
-      if (latestSessionError || latest.session?.user.id !== expectedUserId) {
-        setConfirmDelete(null)
-        setDeletingAccount(false)
-        return
-      }
       if (invokeError || data?.ok !== true) {
-        setError(
+        const { data: latest, error: latestSessionError } = await supabase.auth.getSession()
+        if (latestSessionError) {
+          setDeletionError('Could not verify your signed-in account. Please try again.')
+          setDeletingAccount(false)
+          return
+        }
+        if (latest.session?.user.id !== expectedUserId) {
+          setConfirmDelete(null)
+          setDeletingAccount(false)
+          return
+        }
+        setDeletionError(
           invokeError?.message
             ?? 'Could not delete your account. Stay signed in and try again, or email support from the Support page.',
         )
         setDeletingAccount(false)
         return
       }
-      onAccountDeleted(data?.appleRevocation === 'manual_required')
-      await supabase.auth.signOut({ scope: 'local' })
-      setConfirmDelete(null)
-      setDeletingAccount(false)
+      manualAppleRevocation = data.appleRevocation === 'manual_required'
     } catch {
-      setError('Could not delete your account. Stay signed in and try again, or email support from the Support page.')
+      setDeletionError('Could not delete your account. Stay signed in and try again, or email support from the Support page.')
       setDeletingAccount(false)
+      return
     }
+    const acknowledgement: DeletedAccount = { kind: 'notice-pending', manualAppleRevocation }
+    ++loadSequence.current
+    ++exportGeneration.current
+    submittedDraft.current = null
+    setReminders([])
+    setText('')
+    setEditingId(null)
+    setEditText('')
+    setMaxLines(DEFAULT_LOCK_SCREEN_MAX_LINES)
+    setConfirmDelete(null)
+    setDeletedAccount(acknowledgement)
+    await finishDeletedAccountSignOut(acknowledgement)
   }
 
   return (
     <div className="board-shell mx-auto w-full max-w-2xl px-4 pb-12 sm:px-6">
-      <a
+      {!accountDeleted && <a
         className="sr-only z-50 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
         href="#board-main"
       >
         Skip to board
-      </a>
+      </a>}
       <SiteHeader onNavigate={onNavigate}>
         <ThemeToggle />
-        <Button variant="ghost" size="icon-sm" type="button" aria-label="Sign out" title="Sign out" onClick={() => void signOut()}>
+        <Button variant="ghost" size="icon-sm" type="button" aria-label="Sign out" title="Sign out" disabled={deletingAccount} onClick={() => void (deletedAccount ? finishDeletedAccountSignOut(deletedAccount) : signOut())}>
           <LogOut aria-hidden="true" />
         </Button>
       </SiteHeader>
 
       <main className="flex flex-col gap-10 pt-8 sm:pt-12">
-        <section className="board flex flex-col gap-4" id="board-main" aria-labelledby="board-heading">
+        {!accountDeleted && <section className="board flex flex-col gap-4" id="board-main" aria-labelledby="board-heading">
           <div className="space-y-1">
             <h1 id="board-heading" className="text-2xl font-semibold tracking-tight">Your board</h1>
             <p className="board-hint text-sm leading-relaxed text-muted-foreground" id="board-hint">{POST_IT_HINT}</p>
           </div>
+          {boardFull && (
+            <p className="text-sm text-muted-foreground" role="status">Board full — combine lines instead</p>
+          )}
           <form className="add-form flex gap-2" onSubmit={add}>
             <div className="relative flex-1">
               <Plus className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
               <Input
                 className="pl-9"
                 value={text}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value
+                  if (!isReminderTextWithinLimit(value)) return
+                  if (value.trim() !== submittedDraft.current?.text) submittedDraft.current = null
+                  setText(value)
+                }}
                 placeholder={boardFull ? 'Board full — combine lines instead' : "What shouldn't you forget?"}
-                maxLength={500}
                 disabled={boardFull || adding || reordering}
                 aria-label="New reminder"
                 aria-describedby="board-hint board-capacity"
@@ -472,7 +658,7 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
             <span className="max-sm:hidden">Capacity set by your iPhone Lock Screen</span>
           </div>
           {error && (
-            <Alert variant="destructive" className="pr-12">
+            <Alert variant={error === POST_IT_HINT ? "default" : "destructive"} className="pr-12">
               <CircleAlert aria-hidden="true" />
               <AlertDescription className="[overflow-wrap:anywhere]">{error}</AlertDescription>
               <Button
@@ -481,13 +667,13 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
                 type="button"
                 className="absolute top-1.5 right-1.5 text-current hover:text-current"
                 aria-label="Dismiss error"
-                onClick={() => setError('')}
+                onClick={() => readError ? setReadError('') : prefsReadError ? setPrefsReadError('') : setError('')}
               >
                 <X aria-hidden="true" />
               </Button>
             </Alert>
           )}
-          {(loading || sorted.length > 0 || !error) && (
+          {(loading || sorted.length > 0 || (hasLoadedReminders && !error)) && (
           <div className="rounded-lg border">
             {loading ? (
               <div className="empty px-4 py-12 text-center text-sm text-muted-foreground" role="status">Loading your board…</div>
@@ -537,9 +723,10 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
                                 className="h-8"
                                 value={editText}
                                 disabled={pending}
-                                onChange={(event) => setEditText(event.target.value)}
+                                onChange={(event) => {
+                                  if (isReminderTextWithinLimit(event.target.value)) setEditText(event.target.value)
+                                }}
                                 onKeyDown={(event) => { if (event.key === 'Escape') setEditingId(null) }}
-                                maxLength={500}
                                 aria-label={`Edit reminder: ${reminder.text}`}
                                 autoFocus
                               />
@@ -559,8 +746,8 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
                           {editingId !== reminder.id && (
                             <div className="flex shrink-0 items-center text-muted-foreground">
                               {!reminder.is_done && <>
-                                <Button variant="ghost" size="icon" type="button" className="hover:text-foreground" aria-label={`Move "${reminder.text}" up`} title="Move up" disabled={reordering || pendingMutations.size > 0 || activeIndex === 0} onClick={() => void move(activeIndex, -1)}><ArrowUp aria-hidden="true" /></Button>
-                                <Button variant="ghost" size="icon" type="button" className="hover:text-foreground" aria-label={`Move "${reminder.text}" down`} title="Move down" disabled={reordering || pendingMutations.size > 0 || activeIndex === activeCount - 1} onClick={() => void move(activeIndex, 1)}><ArrowDown aria-hidden="true" /></Button>
+                                <Button variant="ghost" size="icon" type="button" className="hover:text-foreground" aria-label={`Move "${reminder.text}" up`} title="Move up" disabled={reordering || pendingMutations.size > 0 || adding || editingId !== null || activeIndex === 0} onClick={() => void move(activeIndex, -1)}><ArrowUp aria-hidden="true" /></Button>
+                                <Button variant="ghost" size="icon" type="button" className="hover:text-foreground" aria-label={`Move "${reminder.text}" down`} title="Move down" disabled={reordering || pendingMutations.size > 0 || adding || editingId !== null || activeIndex === activeCount - 1} onClick={() => void move(activeIndex, 1)}><ArrowDown aria-hidden="true" /></Button>
                               </>}
                               <Button variant="ghost" size="icon" type="button" className="hover:text-foreground" aria-label={`Edit "${reminder.text}"`} title="Edit" disabled={reordering || pending} ref={(button) => {
                                 // The originating button is recreated when the editor closes.
@@ -581,19 +768,19 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
             )}
           </div>
           )}
-        </section>
+        </section>}
 
-        <RoutineReminders userId={session.user.id} />
+        {!accountDeleted && <RoutineReminders userId={session.user.id} />}
 
-        <AgentAccess userId={session.user.id} accessToken={session.access_token} />
+        {!accountDeleted && <AgentAccess userId={session.user.id} accessToken={session.access_token} />}
 
         <section className="flex flex-col gap-4" aria-labelledby="account-heading">
           <div className="space-y-1">
             <h2 id="account-heading" className="text-base font-semibold tracking-tight">Account</h2>
-            <p className="account-email truncate text-sm text-muted-foreground">{session.user.email}</p>
+            {!accountDeleted && <p className="account-email truncate text-sm text-muted-foreground">{session.user.email}</p>}
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button
+            {!accountDeleted && <Button
               variant="outline"
               size="sm"
               type="button"
@@ -602,20 +789,29 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
             >
               <Download aria-hidden="true" />
               {exporting ? 'Preparing…' : 'Download my data'}
-            </Button>
+            </Button>}
             <Button
               variant="outline"
               size="sm"
               type="button"
               className="text-destructive hover:text-destructive"
               ref={deleteButtonRef}
-              disabled={deletingAccount}
-              onClick={() => setConfirmDelete(session.user.id)}
+              disabled={deletingAccount || deletedAccount !== null}
+              onClick={() => { if (!deletedAccount) setConfirmDelete(session.user.id) }}
             >
               <Trash2 aria-hidden="true" />
               Delete account
             </Button>
           </div>
+          {deletedAccount && (
+            <div role="status" className="space-y-2 text-sm">
+              <p>Your account was deleted.</p>
+              {signOutFailed && <p>Could not sign out locally. Please retry sign-out.</p>}
+              <Button variant="outline" size="sm" disabled={deletingAccount} onClick={() => void finishDeletedAccountSignOut(deletedAccount)}>
+                Retry sign-out
+              </Button>
+            </div>
+          )}
         </section>
       </main>
 
@@ -626,11 +822,11 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
 
       <AlertDialog
         open={confirmDelete !== null}
-        onOpenChange={(open) => { if (!open && !deletingAccount) setConfirmDelete(null) }}
+        onOpenChange={(open) => { if (!open) dismissDeleteConfirmation() }}
       >
         <AlertDialogContent
           className="delete-dialog sm:max-w-md"
-          overlayProps={{ onClick: () => { if (!deletingAccount) setConfirmDelete(null) } }}
+          overlayProps={{ onClick: dismissDeleteConfirmation }}
           onCloseAutoFocus={(event) => {
             // The dialog is opened from state, not a Radix Trigger, so return focus by hand.
             event.preventDefault()
@@ -644,6 +840,9 @@ export default function Board({ session, onNavigate, onAccountDeleted }: {
               agent access, and sign-in. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {deletionError && (
+            <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{deletionError}</p>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deletingAccount}>Cancel</AlertDialogCancel>
             <Button
@@ -669,54 +868,130 @@ type AgentTokenClient = {
   revoked_at: string | null
 }
 
+function agentKeyErrorMessage(error: unknown): string {
+  return typeof error === 'object' && error && 'message' in error
+    ? String(error.message) : String(error)
+}
+
 export function AgentAccess({ userId, accessToken }: { userId: string; accessToken: string }) {
   const [tokens, setTokens] = useState<AgentTokenClient[]>([])
   const [name, setName] = useState('')
-  const [minted, setMinted] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [minted, setMinted] = useState<{ id: string; value: string } | null>(null)
+  type Operation = { action: 'mint' } | { action: 'revoke'; id: string } | { action: 'list' } | { action: 'refresh' }
+  const [pending, setPending] = useState<Operation | null>(null)
+  const busy = pending !== null
   const [error, setError] = useState('')
+  const [listError, setListError] = useState('')
   const loadSequence = useRef(0)
+  const operationInFlight = useRef<Operation | null>(null)
 
-  const load = useCallback(async () => {
+  const pendingRevocations = useRef(new Set<string>())
+
+  const load = useCallback(async (revokedId?: string) => {
+    if (revokedId) pendingRevocations.current.add(revokedId)
     const sequence = ++loadSequence.current
-    const { data, error: fetchError } = await supabase
-      .from('agent_token_clients')
-      .select('id, name, created_at, last_used_at, revoked_at')
-      .eq('user_id', userId)
-      .is('revoked_at', null)
-      .order('created_at', { ascending: false })
-    if (sequence !== loadSequence.current) return
-    if (fetchError) setError(fetchError.message)
-    else setTokens(data ?? [])
+    try {
+      const { data, error: fetchError } = await supabase
+        .from('agent_token_clients')
+        .select('id, name, created_at, last_used_at, revoked_at')
+        .eq('user_id', userId)
+        .is('revoked_at', null)
+        .order('created_at', { ascending: false })
+      if (sequence !== loadSequence.current) return
+      if (fetchError) {
+        setListError(fetchError.message)
+      } else {
+        setTokens(data ?? [])
+        const reconciledRevocations = pendingRevocations.current
+        pendingRevocations.current = new Set()
+        setMinted(current => current && reconciledRevocations.has(current.id) && !data?.some(token => token.id === current.id) ? null : current)
+        setListError('')
+      }
+    } catch (error) {
+      if (sequence === loadSequence.current) setListError(agentKeyErrorMessage(error))
+    }
   }, [userId])
 
   useEffect(() => { void load() }, [load])
 
+  function beginOperation(operation: Operation) {
+    operationInFlight.current = operation
+    setPending(operation)
+    return operation
+  }
+
+  function finishOperation(operation: Operation) {
+    if (operationInFlight.current !== operation) return
+    operationInFlight.current = null
+    setPending(null)
+  }
+
+  async function refreshAfterSuccess(revokedId?: string) {
+    const operation = beginOperation({ action: 'refresh' })
+    try {
+      await load(revokedId)
+    } finally {
+      finishOperation(operation)
+    }
+  }
+
+  async function retryList() {
+    if (operationInFlight.current) return
+    const operation = beginOperation({ action: 'list' })
+    try {
+      await load()
+    } finally {
+      finishOperation(operation)
+    }
+  }
+
   async function mint(event: FormEvent) {
     event.preventDefault()
-    const trimmed = name.trim()
-    if (!trimmed || busy) return
-    setBusy(true)
+    const submittedName = name
+    const trimmed = submittedName.trim()
+    if (!trimmed || minted !== null || listError || operationInFlight.current) return
+    const operation = beginOperation({ action: 'mint' })
+    ++loadSequence.current
     setError('')
-    const { data, error: rpcError } = await supabase.rpc('mint_agent_token', { p_name: trimmed })
-    setBusy(false)
-    if (rpcError || typeof data !== 'string') {
-      setError(rpcError?.message ?? 'Could not create key')
-      return
+    try {
+      const { data, error: rpcError } = await supabase.rpc('mint_agent_token', { p_name: trimmed })
+      if (rpcError || typeof data !== 'string') {
+        setError(rpcError?.message ?? 'Could not create key')
+        await load()
+        return
+      }
+      setName(current => current === submittedName ? '' : current)
+      setMinted({ id: data.split('_')[1], value: data })
+      await refreshAfterSuccess()
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
+      await load()
+    } finally {
+      finishOperation(operation)
     }
-    setName('')
-    setMinted(data)
-    await load()
   }
 
   async function revoke(id: string) {
-    if (busy) return
-    setBusy(true)
+    if (operationInFlight.current && operationInFlight.current.action !== 'refresh') return
+    const operation = beginOperation({ action: 'revoke', id })
+    ++loadSequence.current
     setError('')
-    const { error: rpcError } = await supabase.rpc('revoke_agent_token', { p_id: id })
-    setBusy(false)
-    if (rpcError) setError(rpcError.message)
-    else await load()
+    try {
+      const { error: rpcError } = await supabase.rpc('revoke_agent_token', { p_id: id })
+      if (rpcError) setError(rpcError.message)
+      else {
+        setTokens(current => current.filter(token => token.id !== id))
+        setMinted(current => current?.id === id ? null : current)
+        await refreshAfterSuccess(id)
+        return
+      }
+      await load(id)
+    } catch (error) {
+      setError(agentKeyErrorMessage(error))
+      await load(id)
+    } finally {
+      finishOperation(operation)
+    }
   }
 
   const code = 'rounded bg-muted px-1 py-0.5 font-mono text-[0.8125em] text-foreground'
@@ -756,17 +1031,25 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
               maxLength={64}
               autoComplete="off"
             />
-            <Button type="submit" disabled={busy || !name.trim()}>
-              {busy ? 'Creating…' : 'Create key'}
+            <Button type="submit" disabled={busy || minted !== null || !!listError || !name.trim()}>
+              {pending?.action === 'mint' ? 'Creating…' : 'Create key'}
             </Button>
           </form>
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+          {listError && (
+            <div className="space-y-2">
+              <p className="text-sm text-destructive" role="alert">{listError}</p>
+              <Button variant="outline" size="sm" type="button" disabled={busy} onClick={() => void retryList()}>
+                {pending?.action === 'list' ? 'Retrying…' : 'Retry key list'}
+              </Button>
+            </div>
+          )}
           {minted && (
             <Alert role="status" className="minted-key">
               <KeyRound aria-hidden="true" />
               <AlertDescription className="w-full gap-2 text-foreground">
                 <p>Copy this now. It will not be shown again.</p>
-                <Input readOnly className="font-mono text-xs" value={minted} onFocus={(event) => event.currentTarget.select()} aria-label="New agent token" />
+                <Input readOnly className="font-mono text-xs" value={minted.value} onFocus={(event) => event.currentTarget.select()} aria-label="New agent token" />
                 <Button variant="outline" size="sm" type="button" onClick={() => setMinted(null)}>I saved it</Button>
               </AlertDescription>
             </Alert>
@@ -780,8 +1063,8 @@ export function AgentAccess({ userId, accessToken }: { userId: string; accessTok
                     <span className="text-xs">Created {new Date(token.created_at).toLocaleString()}</span>
                     {token.last_used_at && <span className="text-xs">Last used {new Date(token.last_used_at).toLocaleString()}</span>}
                   </div>
-                  <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" type="button" disabled={busy} onClick={() => void revoke(token.id)}>
-                    Revoke
+                  <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" type="button" disabled={busy && pending?.action !== 'refresh'} onClick={() => void revoke(token.id)}>
+                    {pending?.action === 'revoke' && pending.id === token.id ? 'Revoking…' : 'Revoke'}
                   </Button>
                 </li>
               ))}

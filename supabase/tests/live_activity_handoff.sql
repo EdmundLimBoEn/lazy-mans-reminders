@@ -1,4 +1,4 @@
--- Run with `supabase db query --linked --file supabase/tests/live_activity_handoff.sql`.
+-- Run on a disposable local database.
 -- The synthetic device is never committed or visible to the push worker.
 begin;
 do $$
@@ -9,7 +9,7 @@ declare
   new_token text := repeat('b', 64);
   actual public.device_tokens%rowtype;
 begin
-  select id into strict owner_id from auth.users limit 1;
+  insert into auth.users(id) values (gen_random_uuid()) returning id into owner_id;
   insert into public.device_tokens(token, user_id, activity_push_token)
   values (device_token, owner_id, old_token);
 

@@ -3,6 +3,91 @@ import XCTest
 @testable import LazyMansReminders
 
 final class ReminderStoreAcknowledgementTests: XCTestCase {
+    func testComposerRetriesLostAcknowledgementWithoutAnotherInsert() async throws {
+        let ownerID = UUID()
+        let suiteName = "ComposerRetry.\(UUID())"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let transport = ComposerTransport()
+        let store = ReminderStore(
+            defaults: defaults, credentials: MemorySessionCredentials(),
+            serviceURL: URL(string: "https://reminders.invalid")!,
+            anonKey: "test", requestData: { try await transport.send($0) }
+        )
+        try await store.saveSession(accessToken: "test-token", refreshToken: "test-refresh",
+                                    expiresAt: Date().addingTimeInterval(3600), userID: ownerID)
+        var draft = ReminderDraft()
+        draft.edit("Buy milk")
+        let first = draft.beginSubmission(ownerID: ownerID)!
+        do {
+            _ = try await store.createAcknowledged(text: first.text, userID: first.ownerID,
+                                                   id: first.id, reconcile: first.isRetry)
+            XCTFail("First acknowledgement should be lost")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+            draft.finishSubmission(id: first.id, succeeded: false)
+        }
+        let committed = await transport.rows
+        XCTAssertEqual(committed.count, 1)
+        // Simulate a board refresh discovering the committed row and filling the board.
+        let fullBoard = committed + (0..<max(0, ReminderBoardLimits.maxActive - 1)).map { _ in
+            sample(userID: ownerID)
+        }
+        defaults.set(try ReminderJSON.encoder.encode(fullBoard), forKey: "cached-reminders")
+        let retry = draft.beginSubmission(ownerID: ownerID)!
+        let acknowledged = try await store.createAcknowledged(text: retry.text, userID: retry.ownerID,
+                                                               id: retry.id, reconcile: retry.isRetry)
+        draft.finishSubmission(id: retry.id, succeeded: true)
+        let afterRetry = await transport.rows
+        XCTAssertEqual(afterRetry.count, 1)
+        XCTAssertEqual(acknowledged.created.id, committed.first?.id)
+        XCTAssertEqual(acknowledged.created.id, first.id)
+        XCTAssertTrue(draft.text.isEmpty)
+        XCTAssertFalse(draft.canSubmit)
+
+        // Make room for an intentional new submission of the same text.
+        defaults.set(try ReminderJSON.encoder.encode([Reminder]()), forKey: "cached-reminders")
+        draft.edit("Buy milk")
+        let second = draft.beginSubmission(ownerID: ownerID)!
+        let secondResult = try await store.createAcknowledged(text: second.text, userID: second.ownerID,
+                                                               id: second.id, reconcile: second.isRetry)
+        draft.finishSubmission(id: second.id, succeeded: true)
+        let finalRows = await transport.rows
+        XCTAssertEqual(finalRows.count, 2)
+        XCTAssertNotEqual(secondResult.created.id, acknowledged.created.id)
+        XCTAssertEqual(finalRows.map(\.text), ["Buy milk", "Buy milk"])
+        XCTAssertTrue(draft.text.isEmpty)
+    }
+
+    private actor ComposerTransport {
+        var rows: [Reminder] = []
+
+        func send(_ request: URLRequest) throws -> (Data, URLResponse) {
+            let url = try XCTUnwrap(request.url)
+            let returned: [Reminder]
+            if request.httpMethod == "POST" {
+                let body = try XCTUnwrap(request.httpBody)
+                let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let id = (fields["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
+                let owner = try XCTUnwrap((fields["user_id"] as? String).flatMap(UUID.init(uuidString:)))
+                let row = Reminder(id: id, userID: owner, text: try XCTUnwrap(fields["text"] as? String),
+                                   sortOrder: rows.count, isDone: false, createdAt: Date())
+                rows.append(row)
+                if rows.count == 1 { throw URLError(.timedOut) }
+                returned = [row]
+            } else {
+                XCTAssertEqual(request.httpMethod ?? "GET", "GET")
+                let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                returned = rows.filter { row in
+                    query.contains(URLQueryItem(name: "id", value: "eq.\(row.id.uuidString)")) &&
+                    query.contains(URLQueryItem(name: "user_id", value: "eq.\(row.userID.uuidString)"))
+                }
+            }
+            return (try ReminderJSON.encoder.encode(returned),
+                    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+
     func testCreateAndEditAccept500UnicodeCodePoints() async throws {
         for text in [String(repeating: "😀", count: 500),
                      String(repeating: "e\u{0301}", count: 250)] {

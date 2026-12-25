@@ -1,7 +1,7 @@
 import Foundation
 
 actor ReminderStore {
-    private enum StoreError: LocalizedError {
+    enum StoreError: LocalizedError {
         case invalidResponse
         case reminderUnavailable
         case mutationConflict
@@ -34,6 +34,11 @@ actor ReminderStore {
     }
 
     static let shared = ReminderStore()
+#if os(macOS)
+    private let clientSource = "mac"
+#else
+    private let clientSource = "ios"
+#endif
 
     private let credentials: SessionCredentialStorage
     private let injectedDefaults: UserDefaults?
@@ -46,6 +51,13 @@ actor ReminderStore {
     private var refreshSequence = 0
     private var acceptedRefreshSequence = 0
     private var inFlightRefresh: Task<SharedSession?, Never>?
+    private struct MaintenanceAttempt {
+        let id = UUID()
+        let userID: UUID?
+        let identityRevision: String?
+        var finishedAt: ContinuousClock.Instant?
+    }
+    private var maintenanceAttempt: MaintenanceAttempt?
     private let requestData: (URLRequest) async throws -> (Data, URLResponse)
 
     init(
@@ -228,10 +240,8 @@ actor ReminderStore {
 
         try requireCurrentIdentity(session, revision: identityRevision)
 
-        // Best-effort: drop this user's done reminders older than 3 days (DB trigger sets completed_at).
         if performMaintenance {
-            await deleteOldCompletedReminders(accessToken: session.accessToken)
-            try requireCurrentIdentity(session, revision: identityRevision)
+            scheduleMaintenance(session, revision: identityRevision)
         }
 
         var components = URLComponents(
@@ -244,7 +254,7 @@ actor ReminderStore {
             URLQueryItem(name: "order", value: "sort_order.asc,created_at.asc")
         ]
         var request = URLRequest(url: components.url!, timeoutInterval: 15)
-        request.setValue("ios", forHTTPHeaderField: "x-notepad-client")
+        request.setValue(clientSource, forHTTPHeaderField: "x-notepad-client")
         request.setValue(supabaseAnonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
 
@@ -296,7 +306,7 @@ actor ReminderStore {
                 URLQueryItem(name: "id", value: "in.(\(missing.map(\.uuidString).joined(separator: ",")))")
             ]
             var request = URLRequest(url: components.url!, timeoutInterval: 15)
-            request.setValue("ios", forHTTPHeaderField: "x-notepad-client")
+            request.setValue(clientSource, forHTTPHeaderField: "x-notepad-client")
             request.setValue(supabaseAnonKey, forHTTPHeaderField: "apikey")
             request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
             let (data, response) = try await requestData(request)
@@ -336,7 +346,7 @@ actor ReminderStore {
         }
         var request = URLRequest(url: supabaseURL.appending(path: "rest/v1/rpc/reorder_reminders"), timeoutInterval: 15)
         request.httpMethod = "POST"
-        request.setValue("ios", forHTTPHeaderField: "x-notepad-client")
+        request.setValue(clientSource, forHTTPHeaderField: "x-notepad-client")
         request.setValue(supabaseAnonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -396,13 +406,33 @@ actor ReminderStore {
         return UUID(uuidString: value)
     }
 
+    private func scheduleMaintenance(_ session: SharedSession, revision: String?) {
+        if let attempt = maintenanceAttempt,
+           attempt.userID == session.userID, attempt.identityRevision == revision {
+            // The database already runs retention hourly; throttle even failed attempts.
+            guard let finishedAt = attempt.finishedAt,
+                  finishedAt.duration(to: .now) >= .seconds(3600) else { return }
+        }
+        let attempt = MaintenanceAttempt(userID: session.userID, identityRevision: revision)
+        maintenanceAttempt = attempt
+        Task {
+            if (try? requireCurrentIdentity(session, revision: revision)) != nil {
+                await deleteOldCompletedReminders(accessToken: session.accessToken)
+            }
+            // A previous account's completion must not clear a newer account's attempt.
+            if maintenanceAttempt?.id == attempt.id {
+                maintenanceAttempt?.finishedAt = .now
+            }
+        }
+    }
+
     /// Invokes `delete_old_completed_reminders` RPC. Failures are ignored so refresh still works.
     private func deleteOldCompletedReminders(accessToken: String) async {
         var request = URLRequest(
-            url: supabaseURL.appending(path: "rest/v1/rpc/delete_old_completed_reminders")
+            url: supabaseURL.appending(path: "rest/v1/rpc/delete_old_completed_reminders"), timeoutInterval: 15
         )
         request.httpMethod = "POST"
-        request.setValue("ios", forHTTPHeaderField: "x-notepad-client")
+        request.setValue(clientSource, forHTTPHeaderField: "x-notepad-client")
         request.setValue(supabaseAnonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -510,7 +540,9 @@ actor ReminderStore {
     }
 
     /// Keeps the exact server acknowledgement separate from other rows on the board.
-    func createAcknowledged(text: String, userID: UUID? = nil) async throws -> (created: Reminder, board: [Reminder]) {
+    func createAcknowledged(
+        text: String, userID: UUID? = nil, id: UUID? = nil, reconcile: Bool = false
+    ) async throws -> (created: Reminder, board: [Reminder]) {
         guard !isReordering else { throw StoreError.mutationConflict }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -519,13 +551,13 @@ actor ReminderStore {
         guard trimmed.unicodeScalars.count <= 500 else {
             throw StoreError.tooLong
         }
-        if ReminderBoardLimits.isAtCapacity(cached().filter { !$0.isDone }.count) {
+        guard !reconcile || id != nil else { throw StoreError.mutationConflict }
+        if !reconcile && ReminderBoardLimits.isAtCapacity(cached().filter { !$0.isDone }.count) {
             throw StoreError.atCapacity
         }
         // Exclude reorder before authentication or transport can suspend the actor.
         pendingCreates += 1
         defer { pendingCreates -= 1 }
-        let nextOrder = (cached().map(\.sortOrder).max() ?? -1) + pendingCreates
         let identityRevision = defaults.string(forKey: identityRevisionKey)
         guard let session = await loadFreshSession() else {
             throw StoreError.signedOut
@@ -535,37 +567,76 @@ actor ReminderStore {
               userID == nil || userID == ownerID else {
             throw StoreError.signedOut
         }
+        if reconcile, let id {
+            var components = URLComponents(
+                url: supabaseURL.appending(path: "rest/v1/reminders"), resolvingAgainstBaseURL: false
+            )!
+            components.queryItems = [
+                URLQueryItem(name: "select", value: "*"),
+                URLQueryItem(name: "user_id", value: "eq.\(ownerID.uuidString)"),
+                URLQueryItem(name: "id", value: "eq.\(id.uuidString)")
+            ]
+            var lookup = URLRequest(url: components.url!, timeoutInterval: 15)
+            lookup.setValue("ios", forHTTPHeaderField: "x-notepad-client")
+            lookup.setValue(supabaseAnonKey, forHTTPHeaderField: "apikey")
+            lookup.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await requestData(lookup)
+            try requireCurrentIdentity(session, revision: identityRevision)
+            guard let http = response as? HTTPURLResponse else { throw StoreError.invalidResponse }
+            guard 200..<300 ~= http.statusCode else { throw StoreError.requestFailed(http.statusCode) }
+            guard let rows = try? ReminderJSON.decoder.decode([Reminder].self, from: data) else {
+                throw StoreError.invalidResponse
+            }
+            if !rows.isEmpty {
+                let created = try acknowledgedReminder(data, ownerID: ownerID, id: id)
+                return (created: created, board: try cacheAcknowledgedReminder(created))
+            }
+            if ReminderBoardLimits.isAtCapacity(cached().filter { !$0.isDone }.count) {
+                throw StoreError.atCapacity
+            }
+        }
         struct CreateBody: Encodable {
+            let id: UUID?
             let text: String
             let userID: UUID
-            let sortOrder: Int
 
             enum CodingKeys: String, CodingKey {
-                case text
+                case id, text
                 case userID = "user_id"
                 case sortOrder = "sort_order"
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeIfPresent(id, forKey: .id)
+                try container.encode(text, forKey: .text)
+                try container.encode(userID, forKey: .userID)
+                try container.encodeNil(forKey: .sortOrder)
             }
         }
         var request = URLRequest(url: supabaseURL.appending(path: "rest/v1/reminders"))
         request.httpMethod = "POST"
-        request.setValue("ios", forHTTPHeaderField: "x-notepad-client")
+        request.setValue(clientSource, forHTTPHeaderField: "x-notepad-client")
         request.setValue(supabaseAnonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("return=representation", forHTTPHeaderField: "Prefer")
         request.httpBody = try ReminderJSON.encoder.encode(
-            CreateBody(text: trimmed, userID: ownerID, sortOrder: nextOrder)
+            CreateBody(id: id, text: trimmed, userID: ownerID)
         )
         let (responseData, response) = try await requestData(request)
         guard let http = response as? HTTPURLResponse else {
             throw StoreError.invalidResponse
         }
         guard 200..<300 ~= http.statusCode else {
+            if ReminderBoardLimits.isCapacityRejection(responseData) {
+                throw StoreError.atCapacity
+            }
             throw StoreError.requestFailed(http.statusCode)
         }
 
         try requireCurrentIdentity(session, revision: identityRevision)
-        let created = try acknowledgedReminder(responseData, ownerID: ownerID, text: trimmed, isDone: false)
+        let created = try acknowledgedReminder(responseData, ownerID: ownerID, id: id, text: trimmed, isDone: false)
         return (created: created, board: try cacheAcknowledgedReminder(created))
     }
 
@@ -660,7 +731,7 @@ actor ReminderStore {
         ]
         var request = URLRequest(url: components.url!, timeoutInterval: 15)
         request.httpMethod = "PATCH"
-        request.setValue("ios", forHTTPHeaderField: "x-notepad-client")
+        request.setValue(clientSource, forHTTPHeaderField: "x-notepad-client")
         request.setValue(supabaseAnonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -687,6 +758,9 @@ actor ReminderStore {
             throw StoreError.invalidResponse
         }
         guard 200..<300 ~= http.statusCode else {
+            if ReminderBoardLimits.isCapacityRejection(responseData) {
+                throw StoreError.atCapacity
+            }
             throw StoreError.requestFailed(http.statusCode)
         }
 

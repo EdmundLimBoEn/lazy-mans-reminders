@@ -22,7 +22,7 @@ describe('board snapshot preferences', () => {
 
   function clientWithPreferences(prefs: {
     data: { max_lines: number } | null
-    error: { message: string; details: string } | null
+    error: { message: string; details: string; code?: string } | null
   }): SupabaseClient {
     return {
       from(table: string) {
@@ -55,6 +55,26 @@ describe('board snapshot preferences', () => {
       }
     },
   )
+
+  it.each([
+    { code: '42501', loggedCode: '42501' },
+    { code: 'synthetic-read-code', loggedCode: 'unknown' },
+  ])('redacts preference read diagnostics with code $code', async ({ code, loggedCode }) => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const message = 'synthetic-read-message'
+    const details = 'synthetic-read-details'
+    try {
+      const result = await runBoardCommand(clientWithPreferences({
+        data: null, error: { message, details, code },
+      }), session, { kind: 'list', status: 'active' })
+      expect(result).toEqual({ kind: 'storage', message: CLIENT_STORAGE_ERROR })
+      expect(spy.mock.calls).toEqual([['board storage failed', 'list_preferences', loggedCode]])
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(message)
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(details)
+    } finally {
+      spy.mockRestore()
+    }
+  })
 
   it.each([
     { data: null, maximum: 6, remaining: 5 },
@@ -139,19 +159,7 @@ describe('capacity mapping', () => {
   })
 
   it('maps invalid text exceptions without treating them as capacity', () => {
-    expect(boardErrorFromStorage('LMR_INVALID_TEXT')).toEqual({ kind: 'invalid_text' })
-  })
-
-  it('returns a fixed storage error instead of the provider message', () => {
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const result = boardErrorFromStorage(
-      'insert or update on table "reminders" violates foreign key constraint "reminders_user_id_fkey"',
-      'Key (user_id)=(abc) is not present in table "users".',
-    )
-    expect(result).toEqual({ kind: 'storage', message: CLIENT_STORAGE_ERROR })
-    expect(result.kind === 'storage' && result.message).not.toContain('foreign key')
-    expect(spy).toHaveBeenCalled()
-    spy.mockRestore()
+    expect(boardErrorFromStorage('add', { message: 'LMR_INVALID_TEXT' })).toEqual({ kind: 'invalid_text' })
   })
 
   it('clamps list capacity to the lock-screen 16 cap', () => {
@@ -177,4 +185,24 @@ it('reopens through the owner-locked RPC and returns its acknowledged row', asyn
   query.maybeSingle.mockResolvedValueOnce({ data: null, error: null })
   expect(await runBoardCommand(db as unknown as import('@supabase/supabase-js').SupabaseClient,
     session, { kind: 'reopen', reminderId: row.id })).toEqual({ kind: 'not_found' })
+})
+
+it.each([
+  { code: '23503', loggedCode: '23503' },
+  { code: 'synthetic-write-code', loggedCode: 'unknown' },
+])('redacts add diagnostics with code $code', async ({ code, loggedCode }) => {
+  const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const message = 'synthetic-write-message'
+  const details = 'synthetic-write-details'
+  const db = { rpc: vi.fn().mockResolvedValue({ data: null, error: { message, details, code } }) }
+  const session = { userId: 'owner', tokenId: 'token', agentName: 'Test' } as AgentSession
+  try {
+    const result = await runBoardCommand(db as unknown as SupabaseClient, session, { kind: 'add', text: 'Test' })
+    expect(result).toEqual({ kind: 'storage', message: CLIENT_STORAGE_ERROR })
+    expect(spy.mock.calls).toEqual([['board storage failed', 'add', loggedCode]])
+    expect(JSON.stringify(spy.mock.calls)).not.toContain(message)
+    expect(JSON.stringify(spy.mock.calls)).not.toContain(details)
+  } finally {
+    spy.mockRestore()
+  }
 })

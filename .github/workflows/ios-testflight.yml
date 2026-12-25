@@ -50,11 +50,6 @@ jobs:
       ASC_BYPASS_KEYCHAIN: "1"
       ASC_NO_UPDATE: "1"
       ASC_UPLOAD_TIMEOUT: 15m
-      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-      ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
-      APPSTORE_CERTIFICATES_FILE_BASE64: ${{ secrets.APPSTORE_CERTIFICATES_FILE_BASE64 }}
-      APPSTORE_CERTIFICATES_PASSWORD: ${{ secrets.APPSTORE_CERTIFICATES_PASSWORD }}
 
     steps:
       - name: Checkout
@@ -68,6 +63,12 @@ jobs:
         run: python3 scripts/check_privacy_manifest.py
 
       - name: Require signing and App Store Connect secrets
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+          APPSTORE_CERTIFICATES_FILE_BASE64: ${{ secrets.APPSTORE_CERTIFICATES_FILE_BASE64 }}
+          APPSTORE_CERTIFICATES_PASSWORD: ${{ secrets.APPSTORE_CERTIFICATES_PASSWORD }}
         run: |
           set -euo pipefail
           missing=0
@@ -118,16 +119,6 @@ jobs:
           p12-file-base64: ${{ secrets.APPSTORE_CERTIFICATES_FILE_BASE64 }}
           p12-password: ${{ secrets.APPSTORE_CERTIFICATES_PASSWORD }}
 
-      - name: Write App Store Connect API key
-        run: |
-          set -euo pipefail
-          key_dir="${RUNNER_TEMP}/private_keys"
-          mkdir -p "${key_dir}"
-          key_path="${key_dir}/AuthKey_${ASC_KEY_ID}.p8"
-          python3 -c 'import base64,os,pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["ASC_PRIVATE_KEY_B64"]))' "${key_path}"
-          chmod 600 "${key_path}"
-          echo "APP_STORE_CONNECT_API_KEY_PATH=${key_path}" >> "${GITHUB_ENV}"
-
       - name: Resolve packages
         working-directory: ios
         run: |
@@ -143,8 +134,17 @@ jobs:
 
       - name: Archive Release
         working-directory: ios
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
         run: |
           set -euo pipefail
+          key_dir="$(mktemp -d "${RUNNER_TEMP}/private_keys.XXXXXX")"
+          export APP_STORE_CONNECT_API_KEY_PATH="${key_dir}/AuthKey_${ASC_KEY_ID}.p8"
+          trap 'rm -f "${APP_STORE_CONNECT_API_KEY_PATH}"; rmdir "${key_dir}"' EXIT
+          (umask 077; python3 -c 'import base64,os,pathlib; pathlib.Path(os.environ["APP_STORE_CONNECT_API_KEY_PATH"]).write_bytes(base64.b64decode(os.environ["ASC_PRIVATE_KEY_B64"]))')
+          unset ASC_PRIVATE_KEY_B64
           archive_path="${RUNNER_TEMP}/LazyMansReminders.xcarchive"
           echo "ARCHIVE_PATH=${archive_path}" >> "${GITHUB_ENV}"
           xcodebuild archive \
@@ -174,6 +174,10 @@ jobs:
           if-no-files-found: error
 
       - name: Export IPA for App Store Connect
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
         run: |
           set -euo pipefail
           export_path="${RUNNER_TEMP}/ipa"
@@ -201,6 +205,11 @@ jobs:
           </dict>
           </plist>
           EOF
+          key_dir="$(mktemp -d "${RUNNER_TEMP}/private_keys.XXXXXX")"
+          export APP_STORE_CONNECT_API_KEY_PATH="${key_dir}/AuthKey_${ASC_KEY_ID}.p8"
+          trap 'rm -f "${APP_STORE_CONNECT_API_KEY_PATH}"; rmdir "${key_dir}"' EXIT
+          (umask 077; python3 -c 'import base64,os,pathlib; pathlib.Path(os.environ["APP_STORE_CONNECT_API_KEY_PATH"]).write_bytes(base64.b64decode(os.environ["ASC_PRIVATE_KEY_B64"]))')
+          unset ASC_PRIVATE_KEY_B64
           xcodebuild -exportArchive \
             -archivePath "${ARCHIVE_PATH}" \
             -exportPath "${export_path}" \
@@ -249,6 +258,15 @@ jobs:
           if-no-files-found: error
 
       - name: Upload build to App Store Connect
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
         run: |
           set -euo pipefail
+          key_dir="$(mktemp -d "${RUNNER_TEMP}/private_keys.XXXXXX")"
+          export APP_STORE_CONNECT_API_KEY_PATH="${key_dir}/AuthKey_${ASC_KEY_ID}.p8"
+          trap 'rm -f "${APP_STORE_CONNECT_API_KEY_PATH}"; rmdir "${key_dir}"' EXIT
+          (umask 077; python3 -c 'import base64,os,pathlib; pathlib.Path(os.environ["APP_STORE_CONNECT_API_KEY_PATH"]).write_bytes(base64.b64decode(os.environ["ASC_PRIVATE_KEY_B64"]))')
+          unset ASC_PRIVATE_KEY_B64
           asc builds upload --app "${ASC_APP_ID}" --ipa "${IPA_PATH}"

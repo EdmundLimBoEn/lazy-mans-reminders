@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#18181b;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:24px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:440px;background:#ffffff;border:1px solid #e4e4e7;border-radius:12px;padding:28px;">
+            <tr>
+              <td style="font-size:18px;font-weight:600;padding-bottom:16px;">Notepad</td>
+            </tr>
+            <tr>
+              <td style="font-size:15px;line-height:22px;padding-bottom:8px;">Your sign-in code</td>
+            </tr>
+            <tr>
+              <td style="padding-bottom:20px;">
+                <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;line-height:40px;letter-spacing:6px;font-weight:600;background:#f4f4f5;border-radius:8px;padding:12px 16px;text-align:center;">{{ .Token }}</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="font-size:15px;line-height:22px;padding-bottom:12px;">Or open Notepad with this link:</td>
+            </tr>
+            <tr>
+              <td style="padding-bottom:24px;">
+                <a href="{{ .ConfirmationURL }}" style="display:inline-block;background:#18181b;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;border-radius:8px;padding:10px 18px;">Open Notepad</a>
+              </td>
+            </tr>
+            <tr>
+              <td style="font-size:13px;line-height:19px;color:#52525b;">If you didn't ask for this, you can ignore this email.</td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

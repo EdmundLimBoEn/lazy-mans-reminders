@@ -149,6 +149,251 @@ final class AppleCredentialMonitorTests: XCTestCase {
         XCTAssertNil(AppleCredentialMonitor.sessionID(accessToken: "header.e30.signature"))
     }
 
+    private func linkedAccount() -> User {
+        var account = user()
+        account.identities?.append(contentsOf: user(id: account.id, provider: "google").identities!)
+        account.appMetadata["provider"] = .string("apple")
+        return account
+    }
+
+    private func accessToken(sessionID: UUID) throws -> String {
+        let payload = try JSONEncoder().encode(["session_id": sessionID.uuidString])
+            .base64EncodedString().replacingOccurrences(of: "=", with: "")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        return "header.\(payload).signature"
+    }
+
+    private func restoredRevocation(key: String, token: String, account: User) async -> Bool {
+        let restored = AppleCredentialMonitor.LoginContextStore(key: key)
+        restored.reconcile(accessToken: token)
+        let monitor = AppleCredentialMonitor { _ in .revoked }
+        monitor.update(user: account, sessionID: AppleCredentialMonitor.sessionID(accessToken: token),
+                       loginProvider: restored.provider(accessToken: token))
+        return await monitor.verifiedRevocation() != nil
+    }
+
+    private final class FailingStorage: AuthLocalStorage, @unchecked Sendable {
+        private let primaryKey: String
+        private var values: [String: Data] = [:]
+        var data: Data? {
+            get { values[primaryKey] }
+            set { values[primaryKey] = newValue }
+        }
+        var failReads = false
+        var failWrites = false
+        var failRemovals = false
+        var removals = 0
+
+        init(key: String = "lmr-interactive-login-context") {
+            primaryKey = key
+        }
+
+        func retrieve(key: String) throws -> Data? {
+            if failReads { throw URLError(.resourceUnavailable) }
+            return values[key]
+        }
+
+        func store(key: String, value: Data) throws {
+            if failWrites { throw URLError(.resourceUnavailable) }
+            values[key] = value
+        }
+
+        func remove(key: String) throws {
+            removals += 1
+            if failRemovals { throw URLError(.resourceUnavailable) }
+            values.removeValue(forKey: key)
+        }
+    }
+
+    func testUnavailableReadPreservesRecordAndResumesLinkedAppleMonitoring() async throws {
+        let storage = FailingStorage()
+        let token = try accessToken(sessionID: sessionID)
+        AppleCredentialMonitor.LoginContextStore(storage: storage).record(accessToken: token, provider: "apple")
+        storage.failReads = true
+        let restored = AppleCredentialMonitor.LoginContextStore(storage: storage)
+        restored.reconcile(accessToken: token)
+        XCTAssertNil(restored.provider(accessToken: token))
+        XCTAssertEqual(storage.removals, 0)
+        XCTAssertNotNil(storage.data)
+
+        storage.failReads = false
+        restored.reconcile(accessToken: token)
+        let monitor = AppleCredentialMonitor { _ in .revoked }
+        monitor.update(user: linkedAccount(), sessionID: sessionID,
+                       loginProvider: restored.provider(accessToken: token))
+        let revocation = await monitor.verifiedRevocation()
+        XCTAssertNotNil(revocation)
+    }
+
+    func testUnavailableSDKSessionRetriesAfterUnlockAndResumesLinkedAppleMonitoring() async throws {
+        let storage = FailingStorage()
+        // The SDK also probes and removes legacy keys during session migration.
+        let sdkStorage = FailingStorage(key: "sb-restore-test-auth-token")
+        let token = try accessToken(sessionID: sessionID)
+        let account = linkedAccount()
+        let session = Session(accessToken: token, tokenType: "bearer", expiresIn: 3600,
+                              expiresAt: Date().timeIntervalSince1970 + 3600,
+                              refreshToken: "fixture-refresh", user: account)
+        sdkStorage.data = try JSONEncoder().encode(session)
+        XCTAssertNil(try sdkStorage.retrieve(key: "supabase.session"))
+        AppleCredentialMonitor.LoginContextStore(storage: storage).record(accessToken: token, provider: "apple")
+        storage.failReads = true
+        sdkStorage.failReads = true
+        let restored = AppleCredentialMonitor.LoginContextStore(storage: storage)
+        let client = AuthSessionClient(supabaseURL: URL(string: "https://restore-test.invalid")!,
+                                       supabaseKey: "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.test-signature", storage: sdkStorage,
+                                       authFetch: { _ in throw URLError(.notConnectedToInternet) })
+        let unavailable = await client.restoreSession()
+        XCTAssertNil(unavailable)
+        XCTAssertNil(client.auth.currentSession)
+        restored.reconcile(accessToken: unavailable?.accessToken)
+        XCTAssertEqual(storage.removals, 0)
+
+        // Context becomes readable before the SDK session is available.
+        storage.failReads = false
+        let unlockAttempt = await client.restoreSession()
+        XCTAssertNil(unlockAttempt)
+        XCTAssertNil(client.auth.currentSession)
+        restored.reconcile(accessToken: unlockAttempt?.accessToken)
+        XCTAssertEqual(storage.removals, 0)
+        XCTAssertNotNil(storage.data)
+
+        sdkStorage.failReads = false
+        let recovered = await client.restoreSession()
+        let recoveredSession = try XCTUnwrap(recovered)
+        XCTAssertEqual(recoveredSession.accessToken, token)
+        XCTAssertEqual(client.auth.currentSession?.accessToken, token)
+        XCTAssertNotNil(sdkStorage.data)
+        restored.reconcile(accessToken: recoveredSession.accessToken)
+        let monitor = AppleCredentialMonitor { _ in .revoked }
+        monitor.update(user: recoveredSession.user, sessionID: sessionID,
+                       loginProvider: restored.provider(accessToken: recoveredSession.accessToken))
+        let revocation = await monitor.verifiedRevocation()
+        XCTAssertNotNil(revocation)
+    }
+
+    func testExplicitSignOutClearsUnavailableContextWhenStorageRecovers() throws {
+        let storage = FailingStorage()
+        let token = try accessToken(sessionID: sessionID)
+        AppleCredentialMonitor.LoginContextStore(storage: storage).record(accessToken: token, provider: "apple")
+        storage.failReads = true
+        storage.failRemovals = true
+        let restored = AppleCredentialMonitor.LoginContextStore(storage: storage)
+        restored.clear()
+        XCTAssertNotNil(storage.data)
+        storage.failReads = false
+        storage.failRemovals = false
+        restored.reconcile(accessToken: nil)
+        XCTAssertNil(storage.data)
+        XCTAssertNil(restored.provider(accessToken: token))
+    }
+
+    func testFailedWriteRetriesAndRestoredLinkedAppleSessionChecksCredential() async throws {
+        let storage = FailingStorage()
+        let token = try accessToken(sessionID: sessionID)
+        let store = AppleCredentialMonitor.LoginContextStore(storage: storage)
+        storage.failWrites = true
+        store.record(accessToken: token, provider: "apple")
+        store.reconcile(accessToken: token)
+        XCTAssertNil(storage.data)
+        XCTAssertEqual(store.provider(accessToken: token), "apple")
+
+        storage.failWrites = false
+        store.reconcile(accessToken: token)
+        let restored = AppleCredentialMonitor.LoginContextStore(storage: storage)
+        restored.reconcile(accessToken: token)
+        let monitor = AppleCredentialMonitor { _ in .revoked }
+        monitor.update(user: linkedAccount(), sessionID: sessionID,
+                       loginProvider: restored.provider(accessToken: token))
+        let revocation = await monitor.verifiedRevocation()
+        XCTAssertNotNil(revocation)
+    }
+
+    func testFailedDeletionRetriesWithoutRestoringOldProvider() throws {
+        let storage = FailingStorage()
+        let token = try accessToken(sessionID: sessionID)
+        let store = AppleCredentialMonitor.LoginContextStore(storage: storage)
+        store.record(accessToken: token, provider: "apple")
+        storage.failRemovals = true
+        store.clear()
+        XCTAssertNil(store.provider(accessToken: token))
+        XCTAssertNotNil(storage.data)
+
+        storage.failRemovals = false
+        store.reconcile(accessToken: nil)
+        XCTAssertNil(storage.data)
+        XCTAssertNil(AppleCredentialMonitor.LoginContextStore(storage: storage).provider(accessToken: token))
+    }
+
+    func testReplacementSessionDiscardsPendingWrite() throws {
+        let storage = FailingStorage()
+        let token = try accessToken(sessionID: sessionID)
+        let replacement = try accessToken(sessionID: UUID())
+        let store = AppleCredentialMonitor.LoginContextStore(storage: storage)
+        storage.failWrites = true
+        store.record(accessToken: token, provider: "apple")
+        storage.failWrites = false
+        store.reconcile(accessToken: replacement)
+        XCTAssertNil(storage.data)
+        XCTAssertNil(store.provider(accessToken: token))
+    }
+
+    func testRelaunchAfterAppleLoginOnLinkedAccountChecksCredential() async throws {
+        let key = "test-login-context-\(UUID())"
+        defer { try? DeviceOnlyAuthStorage().remove(key: key) }
+        let token = try accessToken(sessionID: sessionID)
+        AppleCredentialMonitor.LoginContextStore(key: key).record(accessToken: token, provider: "apple")
+        let revoked = await restoredRevocation(key: key, token: token, account: linkedAccount())
+        XCTAssertTrue(revoked)
+    }
+
+    func testRelaunchAfterGoogleLoginOnLinkedAccountSkipsAppleCheck() async throws {
+        let key = "test-login-context-\(UUID())"
+        defer { try? DeviceOnlyAuthStorage().remove(key: key) }
+        let token = try accessToken(sessionID: sessionID)
+        AppleCredentialMonitor.LoginContextStore(key: key).record(accessToken: token, provider: "google")
+        let restored = AppleCredentialMonitor.LoginContextStore(key: key)
+        restored.reconcile(accessToken: token)
+        XCTAssertEqual(restored.provider(accessToken: token), "google")
+        let revoked = await restoredRevocation(key: key, token: token, account: linkedAccount())
+        XCTAssertFalse(revoked)
+    }
+
+    func testRelaunchWithMismatchedSessionUUIDClearsSavedProvider() async throws {
+        let key = "test-login-context-\(UUID())"
+        defer { try? DeviceOnlyAuthStorage().remove(key: key) }
+        let original = try accessToken(sessionID: sessionID)
+        let replacement = try accessToken(sessionID: UUID())
+        AppleCredentialMonitor.LoginContextStore(key: key).record(accessToken: original, provider: "apple")
+        let account = linkedAccount()
+        let revoked = await restoredRevocation(key: key, token: replacement, account: account)
+        XCTAssertFalse(revoked)
+        XCTAssertNil(try DeviceOnlyAuthStorage().retrieve(key: key))
+        let oldRevoked = await restoredRevocation(key: key, token: original, account: account)
+        XCTAssertFalse(oldRevoked)
+    }
+
+    func testSignOutClearsSavedProviderBeforeRelaunch() throws {
+        let key = "test-login-context-\(UUID())"
+        defer { try? DeviceOnlyAuthStorage().remove(key: key) }
+        let token = try accessToken(sessionID: sessionID)
+        let context = AppleCredentialMonitor.LoginContextStore(key: key)
+        context.record(accessToken: token, provider: "apple")
+        context.clear()
+        XCTAssertNil(try DeviceOnlyAuthStorage().retrieve(key: key))
+        XCTAssertNil(AppleCredentialMonitor.LoginContextStore(key: key).provider(accessToken: token))
+    }
+
+    func testOlderSessionWithoutContextPreservesAmbiguousLinkedAccountButChecksAppleOnly() async throws {
+        let key = "test-login-context-\(UUID())"
+        defer { try? DeviceOnlyAuthStorage().remove(key: key) }
+        let token = try accessToken(sessionID: sessionID)
+        let linkedRevoked = await restoredRevocation(key: key, token: token, account: linkedAccount())
+        let appleOnlyRevoked = await restoredRevocation(key: key, token: token, account: user())
+        XCTAssertFalse(linkedRevoked)
+        XCTAssertTrue(appleOnlyRevoked)
+    }
+
     func testDelayedRevocationCannotClearSwitchedAccountOrReturningAccount() async {
         let original = user()
         for next in [user(), user(id: original.id), user(provider: "email"), nil] as [User?] {

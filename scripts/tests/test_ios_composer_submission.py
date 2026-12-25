@@ -29,25 +29,28 @@ import Foundation
 @main struct Regression {
     static func main() {
         var draft = ReminderDraft()
+        let ownerID = UUID()
         let atCapacity = false, isReordering = false, isDragging = false
         func isDisabled() -> Bool { DISABLED_EXPRESSION }
         func type(_ text: String) {
             if !isDisabled() { draft.edit(text) }
         }
         type("Buy milk")
-        precondition(draft.beginSubmission() == "Buy milk")
+        let submission = draft.beginSubmission(ownerID: ownerID)!
+        precondition(submission.text == "Buy milk")
         precondition(isDisabled())
         type("Call Mum")
-        draft.finishSubmission(succeeded: false)
+        draft.finishSubmission(id: submission.id, succeeded: false)
         precondition(draft.text == "Buy milk", "Failed reminder must survive attempted editing")
         precondition(!isDisabled())
-        precondition(draft.beginSubmission() == "Buy milk", "Failed reminder must be retryable")
+        let retry = draft.beginSubmission(ownerID: ownerID)!
+        precondition(retry.id == submission.id && retry.text == "Buy milk", "Failed reminder must be retryable")
         type("Call Mum")
-        draft.finishSubmission(succeeded: true)
+        draft.finishSubmission(id: retry.id, succeeded: true)
         precondition(draft.text.isEmpty)
         precondition(!isDisabled())
         type("Call Mum")
-        precondition(draft.beginSubmission() == "Call Mum")
+        precondition(draft.beginSubmission(ownerID: ownerID)?.text == "Call Mum")
     }
 }
 '''.replace("DISABLED_EXPRESSION", composer_disabled_expression())

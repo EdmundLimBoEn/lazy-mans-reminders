@@ -103,6 +103,43 @@ Deno.test("transient push failures exhaust the bounded retry budget", async () =
   assertEquals(waits, [200, 400]);
 });
 
+Deno.test("retryable APNs statuses never prune on conflicting body reasons", async () => {
+  const cases = [
+    { status: 429, reason: "BadDeviceToken" },
+    { status: 503, reason: "BadDeviceToken" },
+    { status: 500, reason: "Unregistered" },
+    { status: 599, reason: "DeviceTokenNotForTopic" },
+  ];
+
+  for (const { status, reason } of cases) {
+    let attempts = 0;
+    let pruned = 0;
+    const result = await deliverWithRetries({
+      headers: {},
+      send: () => {
+        attempts++;
+        return Promise.resolve(classifyApnsResponse(
+          status,
+          JSON.stringify({ reason }),
+        ));
+      },
+      nextJwt: () => {
+        throw new Error("Must not refresh JWT");
+      },
+      onExpiredJwt: () => {},
+      onPrune: () => {
+        pruned++;
+        return Promise.resolve("pruned");
+      },
+      sleep: () => Promise.resolve(),
+    });
+    const label = `${status} ${reason}`;
+    assertEquals(pruned, 0, label);
+    assertEquals(result, "retryable", label);
+    assertEquals(attempts, 3, label);
+  }
+});
+
 Deno.test("base64url encodes without padding and uses URL-safe alphabet", () => {
   // "??>" base64 is "Pz4=" — should strip padding and keep URL-safe chars.
   assertEquals(base64url("?>"), "Pz4");
@@ -385,11 +422,34 @@ Deno.test("routine reactivation alerts once but completion and edits remain sile
     routine_id: "33333333-3333-4333-8333-333333333333",
     routine_fired_at: "2026-10-12T11:00:00Z",
   };
-  const payload = { type: "UPDATE", schema: "public", table: "reminders", record,
-    old_record: { ...record, routine_fired_at: "2026-10-05T11:00:00Z" } };
-  assertEquals(classifyWebhookPayload(payload), { ok: true, kind: "process", sendsAlert: true, userId: record.user_id });
-  assertEquals(classifyWebhookPayload({ ...payload, old_record: record }), { ok: true, kind: "process", sendsAlert: false, userId: record.user_id });
-  assertEquals(classifyWebhookPayload({ ...payload, record: { ...record, text: "" } }), { ok: true, kind: "process", sendsAlert: false, userId: record.user_id });
+  const event = { type: "UPDATE", schema: "public", table: "reminders" };
+  const payload = {
+    ...event,
+    record,
+    old_record: { routine_fired_at: "2026-10-05T11:00:00Z" },
+  };
+  const refresh = {
+    ok: true,
+    kind: "process",
+    sendsAlert: false,
+    userId: record.user_id,
+  } as const;
+  assertEquals(classifyWebhookPayload(payload), {
+    ...refresh,
+    sendsAlert: true,
+  });
+  assertEquals(
+    classifyWebhookPayload({ ...event, record: { user_id: record.user_id } }),
+    refresh,
+  );
+  assertEquals(
+    classifyWebhookPayload({ ...payload, old_record: record }),
+    refresh,
+  );
+  assertEquals(
+    classifyWebhookPayload({ ...payload, record: { ...record, text: "" } }),
+    refresh,
+  );
 });
 
 for (const type of ["INSERT", "UPDATE"]) {

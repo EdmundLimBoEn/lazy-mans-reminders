@@ -40,7 +40,9 @@ describe('personal-token MCP requests', () => {
     let finish!: () => void
     let fail!: (error: Error) => void
     const pendingWrite = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject })
-    const updateEq = vi.fn(() => pendingWrite)
+    const updateOr = vi.fn(() => pendingWrite)
+    const updateIs = vi.fn(() => ({ or: updateOr }))
+    const updateEq = vi.fn(() => ({ is: updateIs }))
     const update = vi.fn(() => ({ eq: updateEq }))
     from.mockReturnValue({
       select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }),
@@ -73,7 +75,7 @@ describe('personal-token MCP requests', () => {
       expect(update).toHaveBeenCalledWith({ last_used_at: expect.any(String) })
       expect(updateEq).toHaveBeenCalledWith('id', tokenId)
       expect(await response!.json()).toEqual({
-        props: { userId, tokenId, agentName: 'Test agent' },
+        props: { userId, tokenId, agentName: 'Test agent', canEdit: true },
         audience: resource,
       })
     } finally {
