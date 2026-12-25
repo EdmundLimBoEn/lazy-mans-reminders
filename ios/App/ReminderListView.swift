@@ -22,6 +22,9 @@ struct ReminderListView: View {
     @State private var isDragging = false
     @State private var hasDeferredBoardUpdate = false
     @State private var showAccount = false
+    @State private var clipboardSnapshot = ClipboardOfferPolicy.Snapshot()
+    @State private var isAddingClipboard = false
+    @AppStorage(ClipboardOfferPolicy.storageKey) private var clipboardLastHandledChangeCount = -1
     @AppStorage(BoardSetupTip.storageKey) private var setupTipDismissed = false
     @AppStorage(BoardDiscoveryNudge.web.shownKey) private var webNudgeShown = false
     @AppStorage(BoardDiscoveryNudge.web.dismissedKey) private var webNudgeDismissed = false
@@ -90,6 +93,13 @@ struct ReminderListView: View {
                     hasSuccessfulBoardLoad = false
                 }
                 await refresh()
+                updateClipboardSnapshot()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { clipboardSnapshot = .init() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+                updateClipboardSnapshot()
             }
             .onChange(of: auth.session?.user.id) { _, _ in
                 draft.accountChanged()
@@ -170,7 +180,7 @@ struct ReminderListView: View {
             hasError: error != nil,
             isBoardEmpty: reminders.isEmpty,
             isEditing: composerFocused || !draft.text.isEmpty || draft.isSubmitting
-                || isDragging || isReordering || !completingIDs.isEmpty,
+                || isDragging || isReordering || !completingIDs.isEmpty || showClipboardOffer,
             isKeyboardVisible: keyboardVisible,
             isPresentingConsent: auth.isAuthenticating || auth.isRestoringSession || !auth.isSharedSessionReady,
             isAccountPresented: showAccount,
@@ -271,6 +281,14 @@ struct ReminderListView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if showClipboardOffer {
+                let offeredChangeCount = clipboardSnapshot.changeCount
+                ClipboardOfferCard { strings in
+                    Task { await addFromClipboard(strings, changeCount: offeredChangeCount) }
+                } onDismiss: {
+                    clipboardLastHandledChangeCount = max(clipboardLastHandledChangeCount, offeredChangeCount)
+                }
+            }
             if atCapacity {
                 Text(ReminderBoardLimits.postItHint)
                     .font(.caption)
@@ -291,7 +309,7 @@ struct ReminderListView: View {
                 .lineLimit(1...(dynamicTypeSize.isAccessibilitySize ? 2 : 4))
                 .textInputAutocapitalization(.sentences)
                 .focused($composerFocused)
-                .disabled(atCapacity || isReordering || isDragging || draft.isSubmitting)
+                .disabled(atCapacity || isReordering || isDragging || draft.isSubmitting || isAddingClipboard)
                 .submitLabel(.return)
                 .accessibilityLabel("New reminder")
                 .accessibilityHint(
@@ -398,12 +416,62 @@ struct ReminderListView: View {
     }
 
     private var canAdd: Bool {
-        (!atCapacity || draft.canRetry(ownerID: auth.session?.user.id)) && !isReordering && !isDragging && draft.canSubmit
+        (!atCapacity || draft.canRetry(ownerID: auth.session?.user.id)) && !isReordering && !isDragging
+            && !isAddingClipboard && draft.canSubmit
     }
 
     private var reorderDisabled: Bool {
-        isReordering || isLoading || draft.isSubmitting
+        isReordering || isLoading || draft.isSubmitting || isAddingClipboard
             || reminders.contains { completingIDs.contains($0.id) }
+    }
+
+    private var showClipboardOffer: Bool {
+        ClipboardOfferPolicy.shouldShow(
+            snapshot: clipboardSnapshot,
+            lastHandledChangeCount: clipboardLastHandledChangeCount,
+            isActive: scenePhase == .active,
+            isSessionReady: auth.isSharedSessionReady,
+            hasLoaded: hasSuccessfulBoardLoad,
+            isLoading: isLoading,
+            hasError: error != nil,
+            isAtCapacity: atCapacity,
+            isBusy: draft.isSubmitting || isAddingClipboard || isReordering || isDragging || showAccount
+        )
+    }
+
+    private func updateClipboardSnapshot() {
+        guard scenePhase == .active, auth.isSharedSessionReady else {
+            clipboardSnapshot = .init()
+            return
+        }
+        // Only type metadata is inspected automatically. PasteButton delivers text.
+        let pasteboard = UIPasteboard.general
+        clipboardSnapshot = .init(hasStrings: pasteboard.hasStrings, changeCount: pasteboard.changeCount)
+    }
+
+    private func addFromClipboard(_ strings: [String], changeCount: Int) async {
+        guard changeCount > clipboardLastHandledChangeCount else { return }
+        // Consume this offer before any suspension, including blank/failed pastes.
+        // Errors stay in the existing banner; they never cause an automatic retry.
+        clipboardLastHandledChangeCount = changeCount
+        updateClipboardSnapshot()
+        guard clipboardSnapshot.changeCount == changeCount,
+              scenePhase == .active, auth.isSharedSessionReady,
+              hasSuccessfulBoardLoad, !isLoading, error == nil, !showAccount,
+              !draft.isSubmitting, !isAddingClipboard, !isReordering, !isDragging,
+              let userID = auth.session?.user.id,
+              let value = ClipboardOfferPolicy.reminderText(from: strings) else { return }
+        guard !atCapacity else {
+            presentError(ReminderBoardLimits.postItHint)
+            return
+        }
+        isAddingClipboard = true
+        defer { isAddingClipboard = false }
+        do {
+            try await createReminder(value, userID: userID)
+        } catch {
+            presentError(error.localizedDescription)
+        }
     }
 
     private func moveReminders(from offsets: IndexSet, to destination: Int) {
@@ -504,27 +572,33 @@ struct ReminderListView: View {
         guard canAdd, let userID = auth.session?.user.id else { return }
         guard let submission = draft.beginSubmission(ownerID: userID) else { return }
         do {
-            let updated = try await ReminderStore.shared.createAcknowledged(
-                text: submission.text, userID: submission.ownerID,
+            try await createReminder(
+                submission.text, userID: submission.ownerID,
                 id: submission.id, reconcile: submission.isRetry
-            ).board
-            guard auth.session?.user.id == userID else { return }
-            BoardDiscoveryNudge.recordSuccessfulAddition()
-            error = nil
-            animateBoard { reminders = updated }
-            await ReminderBoardSync.apply(reminders, notify: false)
-            composerFocused = true
-            hapticTick += 1
-            UIAccessibility.post(
-                notification: .announcement,
-                argument: "Reminder added"
             )
+            guard auth.session?.user.id == userID else { return }
+            composerFocused = true
             draft.finishSubmission(id: submission.id, succeeded: true)
         } catch {
             guard auth.session?.user.id == userID else { return }
             draft.finishSubmission(id: submission.id, succeeded: false)
             presentError(error.localizedDescription)
         }
+    }
+
+    private func createReminder(
+        _ value: String, userID: UUID, id: UUID = UUID(), reconcile: Bool = false
+    ) async throws {
+        let updated = try await ReminderStore.shared.createAcknowledged(
+            text: value, userID: userID, id: id, reconcile: reconcile
+        ).board
+        guard auth.session?.user.id == userID else { return }
+        BoardDiscoveryNudge.recordSuccessfulAddition()
+        error = nil
+        animateBoard { reminders = updated }
+        await ReminderBoardSync.apply(reminders, notify: false)
+        hapticTick += 1
+        UIAccessibility.post(notification: .announcement, argument: "Reminder added")
     }
 
     private func markDone(_ reminder: Reminder) async {
