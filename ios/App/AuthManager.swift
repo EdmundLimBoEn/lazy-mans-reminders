@@ -27,26 +27,12 @@ final class AuthManager: ObservableObject {
             .execute()
     }
 
-    private struct LockScreenPrefs: Encodable {
-        let userID: UUID
-        let maxLines: Int
-        let pointSize: Double
-
-        enum CodingKeys: String, CodingKey {
-            case userID = "user_id"
-            case maxLines = "max_lines"
-            case pointSize = "point_size"
-        }
-    }
-
     @Published private(set) var session: Session? {
         willSet { isSharedSessionReady = false }
         didSet {
-            appleCredentialMonitor.update(
-                user: session?.user,
-                sessionID: session.flatMap { AppleCredentialMonitor.sessionID(accessToken: $0.accessToken) },
-                loginProvider: loginProvider(for: session)
-            )
+            if oldValue?.user.id != session?.user.id { authSessionGate.resetLockScreenPrefs() }
+            if session != nil { needsRestorationRetry = false }
+            updateAppleCredentialContext()
         }
     }
     @Published private(set) var isRestoringSession = true
@@ -58,23 +44,26 @@ final class AuthManager: ObservableObject {
 
     private let appleCredentialMonitor = AppleCredentialMonitor()
     private let authSessionGate = AuthSessionGate()
-    private var knownLogin: AppleCredentialMonitor.LoginContext?
+    private lazy var loginContext = AppleCredentialMonitor.LoginContextStore()
     private var authStateRegistration: (any AuthStateChangeListenerRegistration)?
     private var credentialObservers: Set<AnyCancellable> = []
     private var isEndingSession = false
     private var restorationTask: Task<Void, Never>?
-    private var pendingAppleNonce: String?
+    private var needsRestorationRetry = false
+    private let appleNonce = AppleSignInNonce()
     /// Safari cannot follow a 303 onto a custom scheme, so magic links land on HTTPS first.
     private let magicLinkRedirectURL = LMRWeb.iosAuthRedirect
     private let oauthRedirectURL = URL(string: "lazymansreminders://auth/callback")!
 
     init() {
         for name in [ASAuthorizationAppleIDProvider.credentialRevokedNotification,
-                     UIApplication.didBecomeActiveNotification] {
+                     UIApplication.didBecomeActiveNotification,
+                     UIApplication.protectedDataDidBecomeAvailableNotification] {
             NotificationCenter.default.publisher(for: name)
                 .sink { [weak self] _ in
                     Task { @MainActor [weak self] in
                         await self?.waitForRestoration()
+                        await self?.retryRestorationIfNeeded()
                         await self?.checkAppleCredential()
                     }
                 }
@@ -89,17 +78,23 @@ final class AuthManager: ObservableObject {
                     await self?.applyAuthEvent(event, nextSession: nextSession)
                 }
             }
-            do {
-                session = try await client.auth.session
-            } catch {
-                // An offline refresh is not a sign-out. Keep the cached board and activity.
-                session = client.auth.currentSession
-            }
+            let restored = await client.restoreSession()
+            needsRestorationRetry = restored == nil
+            session = restored
             await shareSession()
             isRestoringSession = false
             Task { await checkAppleCredential() }
         }
         Task { await observeSharedSessionRefresh() }
+    }
+
+    private func retryRestorationIfNeeded() async {
+        await authSessionGate.withLock {
+            guard needsRestorationRetry, session == nil, !isEndingSession, !isAuthenticating else { return }
+            guard let restored = await client.restoreSession() else { return }
+            session = restored
+            await shareSession()
+        }
     }
 
     private func applyAuthEvent(_ event: AuthChangeEvent, nextSession: Session?) async {
@@ -110,8 +105,13 @@ final class AuthManager: ObservableObject {
                 eventUserID: nextSession?.user.id, eventAccessToken: nextSession?.accessToken,
                 currentUserID: current?.user.id, currentAccessToken: current?.accessToken
             ) else { return }
+            if event == .signedOut && current == nil {
+                needsRestorationRetry = false
+                loginContext.clear()
+            }
+            let recoveredSession = session == nil && current != nil
             session = current
-            if event == .initialSession || event == .signedIn || event == .userUpdated {
+            if recoveredSession || event == .initialSession || event == .signedIn || event == .userUpdated {
                 Task { await checkAppleCredential() }
             }
             await shareSession(clearWhenSignedOut: event == .signedOut)
@@ -119,9 +119,9 @@ final class AuthManager: ObservableObject {
     }
 
     private func checkAppleCredential() async {
-        guard !isRestoringSession, !isEndingSession, !isAuthenticating,
-              let revocation = await appleCredentialMonitor.verifiedRevocation()
-        else { return }
+        guard !isRestoringSession, !isEndingSession, !isAuthenticating else { return }
+        updateAppleCredentialContext()
+        guard let revocation = await appleCredentialMonitor.verifiedRevocation() else { return }
         await authSessionGate.cleanUp(reason: .verifiedRevocation, if: {
             let current = client.auth.currentSession
             return !isEndingSession && !isAuthenticating
@@ -184,13 +184,20 @@ final class AuthManager: ObservableObject {
     }
 
     func configureAppleRequest(_ request: ASAuthorizationAppleIDRequest) {
-        let nonce = Self.randomNonceString()
-        pendingAppleNonce = nonce
+        guard let nonce = appleNonce.prepare() else { return }
         request.requestedScopes = [.email]
         request.nonce = Self.sha256(nonce)
     }
 
     func handleAppleSignIn(_ result: Result<ASAuthorization, Error>) async {
+        // Report preparation failure on completion so the sign-in button stays busy
+        // until Apple finishes the failed attempt.
+        await appleNonce.complete(onFailure: { notice = .error($0.localizedDescription) }) { nonce in
+            await finishAppleSignIn(result, nonce: nonce)
+        }
+    }
+
+    private func finishAppleSignIn(_ result: Result<ASAuthorization, Error>, nonce: String) async {
         await waitForRestoration()
         await authSessionGate.acquire()
         defer { authSessionGate.release() }
@@ -222,12 +229,11 @@ final class AuthManager: ObservableObject {
                         credentials: .init(
                             provider: .apple,
                             idToken: idToken,
-                            nonce: pendingAppleNonce
+                            nonce: nonce
                         )
                     )
                 }
                 installSession(nextSession, loginProvider: "apple")
-                pendingAppleNonce = nil
                 await shareSession()
 
                 if let fullName = credential.fullName {
@@ -297,14 +303,22 @@ final class AuthManager: ObservableObject {
         }
     }
 
+    private func updateAppleCredentialContext() {
+        loginContext.reconcile(accessToken: session?.accessToken)
+        appleCredentialMonitor.update(
+            user: session?.user,
+            sessionID: session.flatMap { AppleCredentialMonitor.sessionID(accessToken: $0.accessToken) },
+            loginProvider: loginProvider(for: session)
+        )
+    }
+
     private func loginProvider(for session: Session?) -> String? {
         guard let session else { return nil }
-        return knownLogin?.provider(accessToken: session.accessToken)
+        return loginContext.provider(accessToken: session.accessToken)
     }
 
     private func installSession(_ nextSession: Session, loginProvider: String) {
-        knownLogin = AppleCredentialMonitor.LoginContext(accessToken: nextSession.accessToken,
-                                                        provider: loginProvider)
+        loginContext.record(accessToken: nextSession.accessToken, provider: loginProvider)
         session = nextSession
     }
 
@@ -349,7 +363,8 @@ final class AuthManager: ObservableObject {
             removeDeviceToken: { try await self.removeDeviceToken() },
             signOutSDK: { try? await self.client.auth.signOut() },
             clearPublishedSession: {
-                self.knownLogin = nil
+                self.needsRestorationRetry = false
+                self.loginContext.clear()
                 self.session = nil
                 self.notice = nil
             },
@@ -374,6 +389,8 @@ final class AuthManager: ObservableObject {
             pushRegistration.bind(userID: nil)
             // Auth user is already gone; local sign-out may fail — clear client state either way.
             try? await client.auth.signOut()
+            needsRestorationRetry = false
+            loginContext.clear()
             session = nil
             await ReminderStore.shared.clearUserData()
             await ReminderBoardSync.clear()
@@ -407,15 +424,17 @@ final class AuthManager: ObservableObject {
     private func syncLockScreenPrefsWhileLocked() async {
         let maxLines = LockScreenLineBudget.refreshLocalCache()
         guard let userID = session?.user.id else { return }
-        let prefs = LockScreenPrefs(
+        let prefs = AuthSessionGate.LockScreenPrefs(
             userID: userID,
             maxLines: maxLines,
             pointSize: Double(LockScreenLineBudget.pointSize)
         )
-        try? await client
-            .from("lock_screen_prefs")
-            .upsert(prefs, onConflict: "user_id")
-            .execute()
+        await authSessionGate.syncLockScreenPrefs(prefs) {
+            try await client
+                .from("lock_screen_prefs")
+                .upsert(prefs, onConflict: "user_id")
+                .execute()
+        }
     }
 
     private func shareSession(clearWhenSignedOut: Bool = false) async {
@@ -491,25 +510,6 @@ final class AuthManager: ObservableObject {
                 _ = try? await client.auth.setSession(accessToken: accessToken, refreshToken: refreshToken)
             }
         }
-    }
-
-    private static func randomNonceString(length: Int = 32) -> String {
-        precondition(length > 0)
-        let charset = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz-._")
-        var result = ""
-        var remaining = length
-        while remaining > 0 {
-            var random: UInt8 = 0
-            let status = SecRandomCopyBytes(kSecRandomDefault, 1, &random)
-            if status != errSecSuccess {
-                fatalError("Unable to generate nonce. SecRandomCopyBytes failed with OSStatus \(status)")
-            }
-            if random < charset.count {
-                result.append(charset[Int(random)])
-                remaining -= 1
-            }
-        }
-        return result
     }
 
     private static func sha256(_ input: String) -> String {

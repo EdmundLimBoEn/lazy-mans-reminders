@@ -15,7 +15,7 @@ SOURCE = ROOT / "ios/App/ReminderListView.swift"
 HARNESS = r'''
 import Foundation
 
-struct Reminder { let id = UUID(); let text = "Test" }
+struct Reminder { var id = UUID(); let text = "Test" }
 // PRODUCTION_DRAFT
 struct User { let id = UUID() }
 struct Session { let user = User() }
@@ -33,9 +33,12 @@ enum Failure: Error { case offline }
     var calls = 0
     var duringRequest: (() async -> Void)?
     var failure: Error?
-    func create(text: String, userID: UUID) async throws -> [Reminder] {
+    func createAcknowledged(
+        text: String, userID: UUID? = nil, id: UUID? = nil, reconcile: Bool = false
+    ) async throws -> (created: Reminder, board: [Reminder]) {
         if let failure { throw failure }
-        return [Reminder()]
+        let created = Reminder(id: id ?? UUID())
+        return (created: created, board: [created])
     }
     func markDone(id: UUID) async throws -> [Reminder] {
         calls += 1

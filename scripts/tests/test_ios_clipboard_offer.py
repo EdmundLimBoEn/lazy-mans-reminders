@@ -28,10 +28,10 @@ class ClipboardOfferTests(unittest.TestCase):
     def test_offer_requires_successful_load_and_existing_capacity_policy(self):
         source = SOURCE.read_text()
         offer = member(source, "private var showClipboardOffer: Bool")
-        self.assertIn("hasLoaded: hasLoadedSuccessfully", offer)
+        self.assertIn("hasLoaded: hasSuccessfulBoardLoad", offer)
         refresh = member(source, "private func refresh()")
-        self.assertIn("hasLoadedSuccessfully = true", refresh.split("} catch", 1)[0])
-        self.assertNotIn("hasLoadedSuccessfully = true", refresh.split("} catch", 1)[1])
+        self.assertIn("hasSuccessfulBoardLoad = true", refresh.split("} catch", 1)[0])
+        self.assertNotIn("hasSuccessfulBoardLoad = true", refresh.split("} catch", 1)[1])
         self.assertIn("ReminderBoardLimits.isAtCapacity(reminders.count)", source)
 
     @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler is unavailable")
@@ -64,12 +64,15 @@ enum Failure: Error { case rejected }
     var text = ""
     var failure = false
     var duringCreate: (() async -> Void)?
-    func create(text: String, userID: UUID) async throws -> [Reminder] {
+    func createAcknowledged(
+        text: String, userID: UUID? = nil, id: UUID? = nil, reconcile: Bool = false
+    ) async throws -> (created: Reminder, board: [Reminder]) {
         calls += 1
         self.text = text
         await duringCreate?()
         if failure { throw Failure.rejected }
-        return [Reminder()]
+        let created = Reminder()
+        return (created: created, board: [created])
     }
 }
 @MainActor enum ReminderBoardSync {
@@ -87,7 +90,7 @@ enum Failure: Error { case rejected }
     var isAddingClipboard = false
     var scenePhase = ScenePhase.active
     var auth = Auth()
-    var hasLoadedSuccessfully = true
+    var hasSuccessfulBoardLoad = true
     var isLoading = false
     var showAccount = false
     var isReordering = false

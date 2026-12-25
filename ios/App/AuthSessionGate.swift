@@ -6,6 +6,37 @@ final class AuthSessionGate {
     private var isHeld = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
+    struct LockScreenPrefs: Encodable, Equatable {
+        let userID: UUID
+        let maxLines: Int
+        let pointSize: Double
+
+        enum CodingKeys: String, CodingKey {
+            case userID = "user_id"
+            case maxLines = "max_lines"
+            case pointSize = "point_size"
+        }
+    }
+
+    private var lastWrittenLockScreenPrefs: LockScreenPrefs?
+
+    func resetLockScreenPrefs() {
+        lastWrittenLockScreenPrefs = nil
+    }
+
+    func syncLockScreenPrefs(_ prefs: LockScreenPrefs, write: () async throws -> Void) async {
+        precondition(isHeld)
+        guard lastWrittenLockScreenPrefs != prefs else { return }
+        // An unsuccessful response may still have changed the remote row.
+        lastWrittenLockScreenPrefs = nil
+        do {
+            try await write()
+            lastWrittenLockScreenPrefs = prefs
+        } catch {
+            // Leave the next caller free to retry.
+        }
+    }
+
     // Cancellation leaves the caller queued. It must release after acquiring,
     // even when its operation then returns early because it was cancelled.
     func acquire() async {

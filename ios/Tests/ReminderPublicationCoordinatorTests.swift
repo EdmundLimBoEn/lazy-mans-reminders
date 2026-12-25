@@ -286,6 +286,30 @@ final class ReminderPublicationCoordinatorTests: XCTestCase {
         XCTAssertTrue(snapshot.activity.isEmpty)
     }
 
+    func testReleaseBeforePublicationPausesIsRemembered() async throws {
+        for pause in [Pause.beforeIndex, .beforeActivity] {
+            let reminder = sample("Saved board")
+            let fixture = Fixture(reminders: [reminder], pause: pause)
+            await fixture.surfaces.resume()
+            let completed = expectation(description: "Publication completes after early release")
+            let first = Task {
+                defer { completed.fulfill() }
+                try await fixture.coordinator.apply([reminder])
+            }
+            await fulfillment(of: [fixture.paused], timeout: 3)
+            let result = await XCTWaiter.fulfillment(of: [completed], timeout: 3)
+            XCTAssertEqual(result, .completed)
+            // Unblock the old implementation on regression, without awaiting a stalled task.
+            await fixture.surfaces.resume()
+            if result == .completed {
+                try await first.value
+                let snapshot = await fixture.surfaces.snapshot()
+                XCTAssertEqual(snapshot.indexed, [reminder])
+                XCTAssertEqual(snapshot.activity, [reminder])
+            }
+        }
+    }
+
     func testCleanupWaitsForOldPublicationPausedBeforeSpotlightIndex() async throws {
         try await checkCleanupWaits(pause: .beforeIndex)
     }
@@ -460,6 +484,7 @@ final class ReminderPublicationCoordinatorTests: XCTestCase {
         private let pause: Pause?
         private let failFirst: Bool
         private var pending: CheckedContinuation<Void, Never>?
+        private var released = false
         private let spotlightSnapshot = ReminderSpotlightSnapshot()
         private var replacements = 0
         private var loads = 0
@@ -514,6 +539,10 @@ final class ReminderPublicationCoordinatorTests: XCTestCase {
         }
 
         private func suspend() async {
+            if released {
+                paused.fulfill()
+                return
+            }
             await withCheckedContinuation { continuation in
                 pending = continuation
                 paused.fulfill()
@@ -521,6 +550,7 @@ final class ReminderPublicationCoordinatorTests: XCTestCase {
         }
 
         func resume() {
+            released = true
             pending?.resume()
             pending = nil
         }

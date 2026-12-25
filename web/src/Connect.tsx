@@ -37,23 +37,50 @@ function ConnectShell({ onNavigate, children }: { onNavigate: (path: string) => 
 export function Connect({ session, onNavigate }: { session: Session; onNavigate: (path: string) => void }) {
   const state = useMemo(() => new URLSearchParams(window.location.search).get('state') ?? '', [])
   const [summary, setSummary] = useState<ConsentSummary | null>(null)
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'blocked'>('loading')
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'blocked' | 'retryable'>('loading')
+  const [attempt, setAttempt] = useState(0)
+  const [retryWaiting, setRetryWaiting] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     if (!state) return
     let cancelled = false
-    setPhase('loading')
-    setSummary(null)
-    setError('')
-    void (async () => {
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    const retry = () => setAttempt(value => value + 1)
+    function retryableFailure(response?: Response) {
+      setPhase('retryable')
+      if (response?.status === 429) {
+        const header = response.headers.get('Retry-After')
+        const delay = header && /^\d+$/.test(header)
+          ? Number(header) * 1000
+          : header ? Date.parse(header) - Date.now() : NaN
+        setError('Too many attempts. Stay on this page until Retry is available.')
+        setRetryWaiting(true)
+        retryTimer = setTimeout(() => {
+          setRetryWaiting(false)
+          window.addEventListener('online', retry, { once: true })
+        }, Number.isFinite(delay) ? Math.max(0, delay) : 60_000)
+      } else {
+        setError('Could not reach the agent connector. Stay on this page and try again.')
+        window.addEventListener('online', retry, { once: true })
+      }
+    }
+    async function loadConsent() {
+      setPhase('loading')
+      setRetryWaiting(false)
+      setSummary(null)
+      setError('')
       try {
         const response = await fetch(`${MCP_ORIGIN}/consent?state=${encodeURIComponent(state)}`, {
           headers: { Authorization: `Bearer ${session.access_token}` },
         })
         const body = await response.json().catch(() => null) as { error?: string } | null
         if (cancelled) return
+        if (response.status === 503 || response.status === 429) {
+          retryableFailure(response)
+          return
+        }
         const parsed = parseConsentSummary(body)
         if (!response.ok || !consentCanApprove(parsed)) {
           setSummary(parsed)
@@ -64,14 +91,16 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
         setSummary(parsed)
         setPhase('ready')
       } catch {
-        if (!cancelled) {
-          setPhase('blocked')
-          setError('Could not reach the agent connector. Stay on this page and try again.')
-        }
+        if (!cancelled) retryableFailure()
       }
-    })()
-    return () => { cancelled = true }
-  }, [state, session.access_token])
+    }
+    void loadConsent()
+    return () => {
+      cancelled = true
+      clearTimeout(retryTimer)
+      window.removeEventListener('online', retry)
+    }
+  }, [state, session.access_token, attempt])
 
   async function allow(event: FormEvent) {
     event.preventDefault()
@@ -189,6 +218,11 @@ export function Connect({ session, onNavigate }: { session: Session; onNavigate:
             <Button type="submit" disabled={!canAllow}>
               {busy ? 'Connecting…' : 'Allow'}
             </Button>
+            {phase === 'retryable' && (
+              <Button variant="outline" type="button" disabled={busy || retryWaiting} onClick={() => setAttempt(value => value + 1)}>
+                Retry
+              </Button>
+            )}
             <Button variant="ghost" type="button" disabled={busy} onClick={() => void deny()}>
               Deny
             </Button>

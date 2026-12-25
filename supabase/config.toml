@@ -1,7 +1,7 @@
 project_id = "lazy-mans-reminders"
 
 [auth]
-site_url = "https://np.sillyapps.co"
+site_url = "https://app.notepads.dev"
 additional_redirect_urls = [
   "http://localhost:5173",
   "http://localhost:5173/auth/callback",
@@ -35,6 +35,16 @@ secure_password_change = true
 otp_expiry = 3600
 otp_length = 6
 max_frequency = "1m"
+
+# Sign-in email: shows the code and a link. Both templates use the same body.
+# The hosted project only changes when scripts/auth_email_templates.py push runs.
+[auth.email.template.magic_link]
+subject = "Your Notepad sign-in code"
+content_path = "./supabase/templates/sign_in_code.html"
+
+[auth.email.template.confirmation]
+subject = "Your Notepad sign-in code"
+content_path = "./supabase/templates/sign_in_code.html"
 
 [auth.mfa.totp]
 enroll_enabled = true

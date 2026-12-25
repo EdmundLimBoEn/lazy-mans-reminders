@@ -15,7 +15,6 @@ struct ReminderListView: View {
     @State private var draft = ReminderDraft()
     @State private var isLoading = true
     @State private var hasLoaded = false
-    @State private var hasLoadedSuccessfully = false
     @State private var error: String?
     @State private var completingIDs: Set<UUID> = []
     @State private var isReordering = false
@@ -101,6 +100,9 @@ struct ReminderListView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
                 updateClipboardSnapshot()
+            }
+            .onChange(of: auth.session?.user.id) { _, _ in
+                draft.accountChanged()
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background { needsNudgeVisit = true }
@@ -414,7 +416,8 @@ struct ReminderListView: View {
     }
 
     private var canAdd: Bool {
-        !atCapacity && !isReordering && !isDragging && !isAddingClipboard && draft.canSubmit
+        (!atCapacity || draft.canRetry(ownerID: auth.session?.user.id)) && !isReordering && !isDragging
+            && !isAddingClipboard && draft.canSubmit
     }
 
     private var reorderDisabled: Bool {
@@ -428,7 +431,7 @@ struct ReminderListView: View {
             lastHandledChangeCount: clipboardLastHandledChangeCount,
             isActive: scenePhase == .active,
             isSessionReady: auth.isSharedSessionReady,
-            hasLoaded: hasLoadedSuccessfully,
+            hasLoaded: hasSuccessfulBoardLoad,
             isLoading: isLoading,
             hasError: error != nil,
             isAtCapacity: atCapacity,
@@ -454,7 +457,7 @@ struct ReminderListView: View {
         updateClipboardSnapshot()
         guard clipboardSnapshot.changeCount == changeCount,
               scenePhase == .active, auth.isSharedSessionReady,
-              hasLoadedSuccessfully, !isLoading, error == nil, !showAccount,
+              hasSuccessfulBoardLoad, !isLoading, error == nil, !showAccount,
               !draft.isSubmitting, !isAddingClipboard, !isReordering, !isDragging,
               let userID = auth.session?.user.id,
               let value = ClipboardOfferPolicy.reminderText(from: strings) else { return }
@@ -541,7 +544,6 @@ struct ReminderListView: View {
             let refreshed = try await ReminderBoardSync.refreshForeground()
             guard revision == boardRevision, !isReordering, !isDragging else { return }
             reminders = refreshed
-            hasLoadedSuccessfully = true
             error = nil
             hasSuccessfulBoardLoad = true
         } catch {
@@ -555,24 +557,34 @@ struct ReminderListView: View {
     }
 
     private func addReminder() async {
-        if atCapacity {
+        if atCapacity && !draft.canRetry(ownerID: auth.session?.user.id) {
             presentError(ReminderBoardLimits.postItHint)
             return
         }
         guard canAdd, let userID = auth.session?.user.id else { return }
-        guard let value = draft.beginSubmission() else { return }
+        guard let submission = draft.beginSubmission(ownerID: userID) else { return }
         do {
-            try await createReminder(value, userID: userID)
+            try await createReminder(
+                submission.text, userID: submission.ownerID,
+                id: submission.id, reconcile: submission.isRetry
+            )
+            guard auth.session?.user.id == userID else { return }
             composerFocused = true
-            draft.finishSubmission(succeeded: true)
+            draft.finishSubmission(id: submission.id, succeeded: true)
         } catch {
-            draft.finishSubmission(succeeded: false)
+            guard auth.session?.user.id == userID else { return }
+            draft.finishSubmission(id: submission.id, succeeded: false)
             presentError(error.localizedDescription)
         }
     }
 
-    private func createReminder(_ value: String, userID: UUID) async throws {
-        let updated = try await ReminderStore.shared.create(text: value, userID: userID)
+    private func createReminder(
+        _ value: String, userID: UUID, id: UUID = UUID(), reconcile: Bool = false
+    ) async throws {
+        let updated = try await ReminderStore.shared.createAcknowledged(
+            text: value, userID: userID, id: id, reconcile: reconcile
+        ).board
+        guard auth.session?.user.id == userID else { return }
         BoardDiscoveryNudge.recordSuccessfulAddition()
         error = nil
         animateBoard { reminders = updated }

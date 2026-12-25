@@ -1,6 +1,7 @@
 """Exercise the migration guard through its CI command-line interface."""
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,11 +26,28 @@ class MigrationVersionTests(unittest.TestCase):
 
     def test_workflow_sql_paths_exist_after_migration_renames(self):
         workflow = (ROOT / ".github/workflows/web-mcp-checks.yml").read_text()
-        paths = re.findall(r"supabase/(?:migrations|tests)/[\w]+\.sql", workflow)
+        self.assertIn("bash scripts/check-database-fixtures.sh", workflow)
+        runner = (ROOT / "scripts/check-database-fixtures.sh").read_text()
+        paths = re.findall(r"supabase/(?:migrations|tests)/[\w]+\.sql", runner)
         self.assertTrue(paths)
         for path in paths:
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file(), f"Missing SQL file: {path}")
+
+    def test_database_fixture_discovery_rejects_unassigned_sql(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            runner = root / "scripts/check-database-fixtures.sh"
+            shutil.copy(ROOT / "scripts/check-database-fixtures.sh", runner)
+            shutil.copytree(ROOT / "supabase/tests", root / "supabase/tests")
+            command = ["bash", str(runner), "--discover"]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            (root / "supabase/tests/unassigned.sql").touch()
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unassigned.sql", result.stdout)
 
     def test_database_regression_migration_paths_exist(self):
         source = (ROOT / "scripts/tests/test_reopen_lock_order.py").read_text()

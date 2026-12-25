@@ -4,7 +4,7 @@ import Supabase
 
 @MainActor
 final class AppleCredentialMonitor {
-    struct LoginContext {
+    struct LoginContext: Codable {
         let sessionID: UUID
         let provider: String
 
@@ -16,6 +16,91 @@ final class AppleCredentialMonitor {
 
         func provider(accessToken: String) -> String? {
             AppleCredentialMonitor.sessionID(accessToken: accessToken) == sessionID ? provider : nil
+        }
+    }
+
+    final class LoginContextStore {
+        private let storage: any AuthLocalStorage
+        private let key: String
+        private enum State {
+            case unread
+            case clean(LoginContext?)
+            case pending(LoginContext?)
+        }
+
+        private var state = State.unread
+
+        init(storage: any AuthLocalStorage = DeviceOnlyAuthStorage(),
+             key: String = "lmr-interactive-login-context") {
+            self.storage = storage
+            self.key = key
+            loadIfUnread()
+        }
+
+        func record(accessToken: String, provider: String) {
+            state = .pending(LoginContext(accessToken: accessToken, provider: provider))
+            persistIfPending()
+        }
+
+        func reconcile(accessToken: String?) {
+            // A nil SDK session can mean protected data is still unavailable.
+            // Only explicit sign-out may clear context without a replacement token.
+            guard let accessToken else {
+                if case .pending(nil) = state { persistIfPending() }
+                return
+            }
+            loadIfUnread()
+            switch state {
+            case .unread:
+                // A failed read does not establish that the saved context is absent.
+                return
+            case .clean(nil):
+                return
+            case .pending(nil):
+                break
+            case .clean(let context), .pending(let context):
+                if context?.provider(accessToken: accessToken) == nil {
+                    state = .pending(nil)
+                }
+            }
+            persistIfPending()
+        }
+
+        func clear() {
+            state = .pending(nil)
+            persistIfPending()
+        }
+
+        func provider(accessToken: String) -> String? {
+            switch state {
+            case .unread: return nil
+            case .clean(let context), .pending(let context):
+                return context?.provider(accessToken: accessToken)
+            }
+        }
+
+        private func loadIfUnread() {
+            guard case .unread = state else { return }
+            do {
+                let data = try storage.retrieve(key: key)
+                state = .clean(try data.map { try JSONDecoder().decode(LoginContext.self, from: $0) })
+            } catch {
+                // Retry on reconciliation without deleting a potentially valid record.
+            }
+        }
+
+        private func persistIfPending() {
+            guard case .pending(let context) = state else { return }
+            do {
+                if let context {
+                    try storage.store(key: key, value: JSONEncoder().encode(context))
+                } else {
+                    try storage.remove(key: key)
+                }
+                state = .clean(context)
+            } catch {
+                // Keep the latest intent in memory until storage becomes available.
+            }
         }
     }
 
