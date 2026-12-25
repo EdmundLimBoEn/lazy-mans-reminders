@@ -2,7 +2,7 @@
 
 Placeholder wording for Edmund to rewrite. These are the strings as they appear in the app today, not final copy.
 
-## 1.0.3 test candidate (iPhone)
+## 1.0.2 test candidate (iPhone)
 
 ### Routine reminders tab (#262)
 
