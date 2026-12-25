@@ -9,7 +9,7 @@ final class AuthSessionClient {
 
     init(supabaseURL: URL = AppConfig.supabaseURL,
          supabaseKey: String = AppConfig.supabaseAnonKey,
-         storage: any AuthLocalStorage = AuthClient.Configuration.defaultLocalStorage,
+         storage: any AuthLocalStorage = DeviceOnlyAuthStorage(),
          authFetch: @escaping AuthClient.FetchHandler = { try await URLSession.shared.data(for: $0) },
          globalSession: URLSession = .shared) {
         // Preserve SupabaseClient's existing Keychain namespace.
@@ -34,6 +34,15 @@ final class AuthSessionClient {
                 try await auth.session.accessToken
             }), global: .init(session: globalSession))
         )
+    }
+
+    func restoreSession() async -> Session? {
+        do {
+            return try await auth.session
+        } catch {
+            // An unavailable SDK session is not an explicit sign-out.
+            return auth.currentSession
+        }
     }
 
     func from(_ table: String) -> PostgrestQueryBuilder { dataClient.from(table) }

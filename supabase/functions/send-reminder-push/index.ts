@@ -4,6 +4,7 @@ import {
   pushReplay,
 } from "../_shared/push_replay.ts";
 import { pruneAlertToken } from "../_shared/alert_token_store.ts";
+import { postgrestErrorCodeForLog } from "../_shared/postgrest_error_log.ts";
 import { markActivityEnded } from "../_shared/live_activity_store.ts";
 import {
   deliverDevices,
@@ -127,7 +128,7 @@ async function secretsMatch(
 
 type DeviceSendResult = SendResult;
 
-async function clearLiveActivityColumn(
+export async function clearLiveActivityColumn(
   supabase: ServiceClient,
   userId: string,
   alertToken: string,
@@ -149,13 +150,16 @@ async function clearLiveActivityColumn(
   if (expectedToken) query = query.eq(column, expectedToken);
   const { error } = await query;
   if (error) {
-    console.error(`Could not clear ${column}`, error);
+    console.error(
+      `Could not clear ${column}`,
+      postgrestErrorCodeForLog(error.code),
+    );
     // Keep reconciliation retryable until cleanup succeeds, before caching invalid.
     throw new Error(`Could not clear ${column}`);
   }
 }
 
-async function stampActivityStartedIfMissing(
+export async function stampActivityStartedIfMissing(
   supabase: ServiceClient,
   userId: string,
   alertToken: string,
@@ -168,7 +172,10 @@ async function stampActivityStartedIfMissing(
     .eq("user_id", userId)
     .is("activity_started_at", null);
   if (error) {
-    console.error("Could not record Live Activity start time", error);
+    console.error(
+      "Could not record Live Activity start time",
+      postgrestErrorCodeForLog(error.code),
+    );
   }
 }
 
@@ -192,7 +199,35 @@ async function markActivityStarted(
   if (error) throw new Error("Could not record Live Activity start");
 }
 
-async function sendOnce(input: {
+const APNS_LOG_REASONS = new Set([
+  "BadCollapseId",
+  "BadDeviceToken",
+  "BadExpirationDate",
+  "BadMessageId",
+  "BadPriority",
+  "BadTopic",
+  "DeviceTokenNotForTopic",
+  "DuplicateHeaders",
+  "ExpiredProviderToken",
+  "ExpiredToken",
+  "Forbidden",
+  "IdleTimeout",
+  "InternalServerError",
+  "InvalidProviderToken",
+  "MissingDeviceToken",
+  "MissingProviderToken",
+  "MissingTopic",
+  "PayloadEmpty",
+  "PayloadTooLarge",
+  "ServiceUnavailable",
+  "Shutdown",
+  "TooManyProviderTokenUpdates",
+  "TooManyRequests",
+  "TopicDisallowed",
+  "Unregistered",
+]);
+
+export async function sendOnce(input: {
   assertCurrent: () => void;
   host: string;
   token: string;
@@ -209,6 +244,7 @@ async function sendOnce(input: {
   try {
     const response = await fetch(`${input.host}/3/device/${input.token}`, {
       method: "POST",
+      redirect: "error",
       headers: input.headers,
       body: input.body,
       signal: AbortSignal.timeout(APNS_REQUEST_TIMEOUT_MS),
@@ -216,7 +252,11 @@ async function sendOnce(input: {
     const responseBody = await response.text();
     const outcome = classifyApnsResponse(response.status, responseBody);
     if (outcome.kind !== "sent") {
-      console.error("APNs rejected push", response.status, responseBody);
+      console.error(
+        "APNs rejected push",
+        response.status,
+        APNS_LOG_REASONS.has(outcome.reason) ? outcome.reason : "unknown",
+      );
     }
     return outcome;
   } catch (error) {
@@ -460,26 +500,37 @@ async function syncLiveActivity(input: {
 async function loadDevicesForUser(
   supabase: ServiceClient,
   userId: string,
-): Promise<DeviceRow[] | { error: unknown }> {
+): Promise<DeviceRow[] | { errorCode: string }> {
   const { data, error } = await supabase
     .from("device_tokens")
     .select(DEVICE_SELECT)
     .eq("user_id", userId);
-  if (error) return { error };
+  if (error) return { errorCode: postgrestErrorCodeForLog(error.code) };
   return (data ?? []) as DeviceRow[];
 }
 
 async function loadDevicesForRefresh(
   supabase: ServiceClient,
-): Promise<DeviceRow[] | { error: unknown }> {
-  const { data, error } = await supabase
-    .from("device_tokens")
-    .select(DEVICE_SELECT)
-    .or(
-      "push_to_start_token.not.is.null,activity_push_token.not.is.null,retiring_activity_push_token.not.is.null",
-    );
-  if (error) return { error };
-  return (data ?? []) as DeviceRow[];
+): Promise<DeviceRow[] | { errorCode: string }> {
+  const devices: DeviceRow[] = [];
+  let cursor: string | undefined;
+  while (true) {
+    let query = supabase
+      .from("device_tokens")
+      .select(DEVICE_SELECT)
+      .or(
+        "push_to_start_token.not.is.null,activity_push_token.not.is.null,retiring_activity_push_token.not.is.null",
+      )
+      .order("token", { ascending: true });
+    if (cursor !== undefined) query = query.gt("token", cursor);
+    const { data, error } = await query;
+    if (error) return { errorCode: postgrestErrorCodeForLog(error.code) };
+    const page = (data ?? []) as DeviceRow[];
+    // The Data API may cap a page below any requested size.
+    if (!page.length) return devices;
+    devices.push(...page);
+    cursor = page[page.length - 1].token;
+  }
 }
 
 function summarize(results: DeviceSendResult[]): Response {
@@ -627,8 +678,8 @@ Deno.serve(async (request) => {
 
   if (check.kind === "refresh") {
     const devices = await loadDevicesForRefresh(supabase);
-    if ("error" in devices) {
-      console.error("Could not load device tokens", devices.error);
+    if ("errorCode" in devices) {
+      console.error("Could not load device tokens", devices.errorCode);
       return new Response("Could not load device tokens", { status: 500 });
     }
     const byUser = new Map<string, DeviceRow[]>();
@@ -659,8 +710,8 @@ Deno.serve(async (request) => {
   }
 
   const devices = await loadDevicesForUser(supabase, check.userId);
-  if ("error" in devices) {
-    console.error("Could not load device tokens", devices.error);
+  if ("errorCode" in devices) {
+    console.error("Could not load device tokens", devices.errorCode);
     return new Response("Could not load device tokens", { status: 500 });
   }
   if (!devices.length) {

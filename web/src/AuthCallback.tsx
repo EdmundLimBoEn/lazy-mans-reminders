@@ -68,11 +68,14 @@ export function AuthCallback({ onNavigate }: { onNavigate: (path: string) => voi
         // Full navigation keeps /connect?state=…; client navigate() would drop the query.
         window.location.replace(returnTo)
       } catch (caught) {
-        if (!(caught instanceof Error)) return
+        const reason = typeof caught === 'object' && caught !== null && 'message' in caught
+          ? caught.message
+          : caught
+        const message = typeof reason === 'string' && reason.trim() ? reason : 'Could not finish sign-in'
         setError(
-          isFlowStateError(caught.message)
-            ? `${caught.message} Start sign-in again so this callback gets a fresh verification code.`
-            : caught.message,
+          isFlowStateError(message)
+            ? `${message} Start sign-in again so this callback gets a fresh verification code.`
+            : message,
         )
         setRetryHref(returnTo)
       }
