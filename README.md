@@ -43,11 +43,11 @@ The legacy web hosts <https://np.sillyapps.co> and <https://lmr.sillyapps.co> st
 
 ### Routine reminders
 
-Create and edit routines under **Routine reminders** on the [web board](https://app.notepads.dev). Choose one weekday for a weekly reminder, or a start date and an interval of **1–365 days**, plus a time and IANA timezone. The timezone stays fixed when you travel; scheduling follows local time across daylight-saving changes.
+Create and edit routines in the iOS **Routine reminders** tab or under **Routine reminders** on the [web board](https://app.notepads.dev). The iOS tab also offers **Every day**. Choose one weekday for a weekly reminder, or a start date and an interval of **1–365 days**, plus a time and IANA timezone. The timezone stays fixed when you travel; scheduling follows local time across daylight-saving changes.
 
 The database stores `routine_reminders`; its scheduler checks every minute, creates or reactivates a board row, and sends an iPhone push through the existing APNs path. Due routines move to the top, including when the board is full. Completing or deleting the generated reminder keeps the routine running; pause or delete the routine to stop future occurrences. Deleting a routine preserves its current board row. After an outage, one overdue occurrence fires and missed intervals are skipped.
 
-Routine data is included in web exports and account deletion. iOS receives and completes generated reminders; routine editing is on the web. Push delivery depends on network and notification settings. There are no web push notifications.
+Routine data is included in web exports and account deletion. iOS receives and completes generated reminders; routine editing is available in the iOS **Routine reminders** tab and on the web. Push delivery depends on network and notification settings. There are no web push notifications.
 
 ## Local setup
 
